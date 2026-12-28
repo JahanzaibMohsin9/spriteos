@@ -54,5 +54,10 @@ Thumbs.db
 *.db
 tmp/
 .tmp/
+.local_checkpoints/
+.local_external_state/
+sprite-runtime/app/microapps/generated/*.py
+sprite-runtime/app/microapps/generated/*.json
+sprite-runtime/assets/voice_chips/*.wav
 video_raw/
 recordings/

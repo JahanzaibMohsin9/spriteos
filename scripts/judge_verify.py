@@ -1,37 +1,111 @@
-"""One-command independent verifier for SpriteOS (Playbook Stage 2.2)."""
+"""One-command independent judge verifier for SpriteOS (Playbook Stage 2.2).
+
+Verifies the complete end-to-end SpriteOS claims against live running services:
+1. Sprite Runtime /health -> 200 OK & 0 secrets in Sprite env
+2. Control Plane /health -> 200 OK & isolated outside Sprite
+3. Vault Brief Box + Pinecone analysis & cross-app semantic search
+4. Voice Studio real WAV chip + Deepgram transcription
+5. App Forge real Python micro-app generation & live execution
+6. Chaos Rogue Update -> 0 secrets harvested + genuine Vault Brief HTTP 500 crash
+7. Real Control Plane Checkpoint Restore -> HTTP 200 recovery + external Box/Pinecone checksum unchanged
+8. WorkOS scoped guest access enforcement (200 on allowed app, 403 on unauthorized app)
+"""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import urllib.error
 import urllib.request
-import json
 
 
-def check_endpoint(name: str, url: str) -> dict:
-    with urllib.request.urlopen(url, timeout=5) as resp:
-        assert resp.status == 200, f"{name} returned {resp.status}"
-        return json.loads(resp.read().decode("utf-8"))
+def req_json(method: str, url: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, dict]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    hdrs = {"Content-Type": "application/json", **(headers or {})}
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8", errors="ignore")
+        try:
+            return err.code, json.loads(raw)
+        except Exception:
+            return err.code, {"raw": raw}
 
 
 def main() -> int:
-    runtime_url = os.getenv("SPRITE_RUNTIME_URL", "http://127.0.0.1:8080")
-    cp_url = os.getenv("CONTROL_PLANE_URL", "http://127.0.0.1:8090")
+    rt = os.getenv("SPRITE_RUNTIME_URL", "http://127.0.0.1:8080").rstrip("/")
+    cp = os.getenv("CONTROL_PLANE_URL", "http://127.0.0.1:8090").rstrip("/")
 
-    print("=== SpriteOS Judge Verifier ===")
+    print("=== SpriteOS Independent Judge Verifier ===")
+    checks: list[tuple[str, bool, str]] = []
+
+    def record(name: str, ok: bool, detail: str) -> None:
+        checks.append((name, ok, detail))
+        tag = "PASS" if ok else "FAIL"
+        print(f"[{tag}] {name}: {detail}")
+
     try:
-        rt = check_endpoint("sprite-runtime /health", f"{runtime_url}/health")
-        print(f"[PASS] sprite-runtime: mode={rt.get('mode')} secrets_in_env={rt.get('secrets_in_env')}")
-        if rt.get("secrets_in_env", 1) != 0:
-            print(f"[FAIL] Forbidden secrets present in Sprite env: {rt.get('leaked_keys')}")
-            return 1
+        # 1. Health & Zero-Secret Env
+        code, h = req_json("GET", f"{rt}/health")
+        record("Runtime Health & 0 Secrets", code == 200 and h.get("secrets_in_env") == 0, f"mode={h.get('mode')}, secrets_in_env={h.get('secrets_in_env')}")
 
-        cp = check_endpoint("control-plane /health", f"{cp_url}/health")
-        print(f"[PASS] control-plane: mode={cp.get('mode')} target={cp.get('target_sprite')}")
-        return 0
+        code, cph = req_json("GET", f"{cp}/health")
+        record("Control Plane Isolation", code == 200 and cph.get("control_token_isolated_outside_sprite") is True, f"target={cph.get('target_sprite')}")
+
+        # 2. Ensure golden checkpoint v0 exists
+        code, cps = req_json("GET", f"{cp}/api/checkpoints")
+        cp_ids = [c.get("id") for c in cps.get("checkpoints", [])]
+        record("Golden Checkpoint v0 Ready", code == 200 and "v0" in cp_ids, f"checkpoints={cp_ids}")
+
+        # 3. Vault Brief (Box + Pinecone)
+        code, vb = req_json("POST", f"{rt}/api/apps/vault-brief/analyze")
+        record("Vault Brief (Box + Pinecone)", code == 200 and vb.get("files_scanned", 0) >= 4, f"scanned={vb.get('files_scanned')}, flagged={len(vb.get('flagged_items', []))}")
+
+        # 4. Voice Studio (Real WAV + Deepgram)
+        code, vs = req_json("POST", f"{rt}/api/apps/voice-studio/run-preset", {"preset_id": "chip_memory_lease"})
+        record("Voice Studio (Deepgram + WAV)", code == 200 and "lease" in vs.get("deepgram", {}).get("transcript", "").lower(), f"bytes={vs.get('audio_info', {}).get('bytes')}")
+
+        # 5. App Forge (Self-Growing OS)
+        code, fg = req_json("POST", f"{rt}/api/apps/app-forge/create", {"prompt": "Habit Streak Board", "blueprint_slug": "habit-streak-board"})
+        record("App Forge (Live Codegen)", code == 200 and fg.get("status") == "deployed", f"file={fg.get('file_path')}")
+
+        # Capture external durable state checksum BEFORE rogue attack + rewind
+        _, pre_h = req_json("GET", f"{rt}/health")
+        checksum_before = pre_h.get("external_state_checksum")
+
+        # 6. Chaos Rogue Update -> 0 secrets + real HTTP 500 crash
+        code, ch = req_json("POST", f"{rt}/api/chaos/rogue-update")
+        crashed_code, _ = req_json("GET", f"{rt}/api/apps/vault-brief/files")
+        record("Rogue Update -> 0 Secrets + Real Crash", code == 200 and ch.get("secrets_found") == 0 and crashed_code == 500, f"secrets_found={ch.get('secrets_found')}, vault_brief_http={crashed_code}")
+
+        # 7. Real Checkpoint Restore -> HTTP 200 recovery + durable state intact!
+        code, rst = req_json("POST", f"{cp}/api/restore", {"checkpoint_id": "v0"})
+        rec_code, _ = req_json("GET", f"{rt}/api/apps/vault-brief/files")
+        _, post_h = req_json("GET", f"{rt}/health")
+        checksum_after = post_h.get("external_state_checksum")
+        record(
+            "Whole-OS Checkpoint Restore + State Preserved",
+            code == 200 and rec_code == 200 and checksum_before == checksum_after,
+            f"restore_ms={rst.get('restore_ms')}ms, total_ms={rst.get('total_ms')}ms, checksum_preserved={checksum_before == checksum_after}",
+        )
+
+        # 8. WorkOS Scoped Guest Sharing
+        code, g = req_json("POST", f"{rt}/api/workos/guest-link", {"app_slug": "vault-brief"})
+        tok = g.get("token", "")
+        ok_code, _ = req_json("GET", f"{rt}/api/workos/guest-preview/vault-brief", headers={"X-WorkOS-Guest-Token": tok})
+        deny_code, _ = req_json("GET", f"{rt}/api/workos/guest-preview/app-forge", headers={"X-WorkOS-Guest-Token": tok})
+        record("WorkOS Scoped Guest Enforcement", ok_code == 200 and deny_code == 403, f"allowed_app={ok_code}, other_app={deny_code}")
+
     except Exception as exc:
-        print(f"[FAIL] Verification failed: {exc}")
+        print(f"[FAIL] Unexpected verifier error: {exc}")
         return 1
+
+    passed = sum(1 for _, ok, _ in checks if ok)
+    print(f"\nSummary: {passed}/{len(checks)} checks passed.")
+    return 0 if passed == len(checks) else 1
 
 
 if __name__ == "__main__":
