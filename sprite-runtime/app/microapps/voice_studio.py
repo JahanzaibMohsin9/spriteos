@@ -43,7 +43,22 @@ VOICE_PRESETS: list[dict[str, Any]] = [
         "freq_hz": 392.0,
         "duration_sec": 1.4,
     },
+    {
+        "id": "chip_undo_os",
+        "label": "Voice 'Undo!' (300ms OS Rewind)",
+        "transcript": "Undo that rogue update right now and rewind my entire Sprite Linux OS back to checkpoint v0.",
+        "action_intent": "rewind_os:v0",
+        "freq_hz": 587.33,
+        "duration_sec": 1.5,
+    },
 ]
+
+
+def get_wav_chip_bytes(preset_id: str) -> bytes:
+    preset = next((p for p in VOICE_PRESETS if p["id"] == preset_id), None)
+    if not preset:
+        raise ValueError(f"Unknown voice preset: {preset_id}")
+    return _ensure_wav_chip(preset).read_bytes()
 
 
 def _ensure_wav_chip(preset: dict[str, Any]) -> Path:

@@ -13,6 +13,8 @@ from typing import Any
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+import httpx
 from pydantic import BaseModel
 
 from app.config import settings
@@ -29,12 +31,14 @@ from app.microapps.app_forge import (
     list_forged_apps,
 )
 from app.microapps.vault_brief import (
+    add_vault_document,
     analyze_vault_documents,
     check_vault_brief_health,
     list_vault_files,
     search_cross_app_memory,
 )
 from app.microapps.voice_studio import (
+    get_wav_chip_bytes,
     list_voice_presets,
     process_uploaded_audio,
     process_voice_preset,
@@ -65,6 +69,11 @@ app.add_middleware(
 
 class QueryMemoryRequest(BaseModel):
     query: str
+
+
+class AddDocumentRequest(BaseModel):
+    filename: str
+    content: str
 
 
 class ForgeAppRequest(BaseModel):
@@ -168,6 +177,11 @@ async def api_vault_files() -> dict[str, Any]:
     return await list_vault_files()
 
 
+@app.post("/api/apps/vault-brief/documents")
+async def api_vault_add_document(req: AddDocumentRequest) -> dict[str, Any]:
+    return await add_vault_document(req.filename, req.content)
+
+
 @app.post("/api/apps/vault-brief/analyze")
 async def api_vault_analyze() -> dict[str, Any]:
     return await analyze_vault_documents()
@@ -189,6 +203,15 @@ async def api_list_memories() -> dict[str, Any]:
 @app.get("/api/apps/voice-studio/presets")
 async def api_voice_presets() -> dict[str, Any]:
     return {"presets": list_voice_presets()}
+
+
+@app.get("/api/apps/voice-studio/chip/{preset_id}.wav")
+async def api_voice_chip_wav(preset_id: str) -> Response:
+    try:
+        raw = get_wav_chip_bytes(preset_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return Response(content=raw, media_type="audio/wav")
 
 
 @app.post("/api/apps/voice-studio/run-preset")
@@ -214,6 +237,17 @@ async def api_run_voice_preset(req: VoicePresetRequest) -> dict[str, Any]:
     elif intent.startswith("search_memory:"):
         q = intent.split(":", 1)[1]
         dispatched["result"] = await search_cross_app_memory(q)
+    elif intent.startswith("rewind_os:"):
+        cp_id = intent.split(":", 1)[1]
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                r = await client.post(
+                    f"{settings.control_plane_url}/api/restore",
+                    json={"checkpoint_id": cp_id},
+                )
+                dispatched["result"] = r.json()
+        except Exception as exc:
+            dispatched["error"] = f"Control plane restore unavailable: {exc}"
 
     return {**result, "dispatched": dispatched}
 

@@ -38,6 +38,28 @@ async def list_vault_files() -> dict[str, Any]:
     return {"status": "healthy", "files": files, "count": len(files)}
 
 
+async def add_vault_document(filename: str, content: str) -> dict[str, Any]:
+    """Save a user-provided document to durable external Box state + index in Pinecone."""
+    _assert_healthy()
+    clean_name = filename.strip() or "Custom_Personal_Note.txt"
+    if not clean_name.endswith((".txt", ".md")):
+        clean_name += ".txt"
+    saved = await box_adapter.save_report(clean_name, content.strip())
+    memory = await pinecone_adapter.upsert(
+        record_id=f"mem_doc_{saved['id']}",
+        text=f"{clean_name}: {content.strip()[:280]}",
+        source_app="vault-brief",
+        metadata={"file_id": saved["id"], "user_added": True},
+    )
+    await workos_adapter.record_audit_event(
+        action="spriteos.vault_brief.document_added",
+        actor="owner@spriteos",
+        target=f"box:{saved['id']}",
+        metadata={"filename": clean_name},
+    )
+    return {"status": "saved", "file": saved, "pinecone_memory": memory}
+
+
 async def analyze_vault_documents() -> dict[str, Any]:
     """Run deterministic Python financial/anomaly analysis over real Box files + upsert to Pinecone."""
     _assert_healthy()

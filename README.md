@@ -1,41 +1,63 @@
 # SpriteOS
 
-**Your self-growing personal micro-app operating system living on a single persistent Fly.io Sprite — with zero secrets inside the VM and ~300ms whole-OS rollback.**
+**Your self-growing personal micro-app operating system living on a single persistent Fly.io Sprite — zero secrets inside the VM, ~300ms whole-OS rewind, and zero data loss.**
 
-> Built for **Fly.io Hack-mas 2026** using **Fly.io Sprites**, **Sprites Connectors Gateway**, **Box**, **Pinecone**, **Deepgram**, and **WorkOS**.
+> Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites** with **Zero-Secret Sprites Connectors** for **Box**, **Pinecone**, **Deepgram**, and **WorkOS**.
 
-## What SpriteOS Does
+---
 
-1. **Self-Growing Personal Cloud OS:** Runs on a persistent, sleep-to-zero Fly.io Sprite with pre-installed live personal micro-apps (`Vault Brief`, `Voice Studio`, `App Forge`) and builds new bespoke tools on demand via voice or text.
-2. **Zero State-vs-Code Rollback Coupling:** Durable personal files (**Box**) and cross-app semantic memory (**Pinecone**) live outside the Sprite behind zero-secret Sprites Connectors — so rewinding the whole Linux VM in ~300ms reverses broken app mutations without losing a single document or memory.
-3. **Live Zero-Secret & Chaos Proof:** Trigger a real rogue script inside the Sprite that probes `env`, `/proc`, and disk proving **0 API keys exist inside the VM**, intentionally breaks a live micro-app, and snaps the entire OS back to healthy state via a **~300ms Fly.io Sprite Checkpoint Restore**.
-4. **Scoped Family/Guest Sharing:** Share a single personal micro-app via **WorkOS** scoped guest access with a full audit trail — without exposing the rest of your Sprite OS.
+## 30-Second Judge Path (Zero Signup · Zero API Keys)
 
-## Architecture
+1. **Add or Audit a Real Box Document (`Vault Brief`):** Click **Run Box + Pinecone Audit** or add your own custom receipt/note directly into the durable Box vault and watch the live `Box+Pinecone` SHA-256 checksum update.
+2. **Detonate a Live Rogue Update (`Run Rogue Update`):** Executes an isolated adversarial subprocess inside the Sprite that scans `os.environ`, `/proc/self/environ`, and credential paths — proving **0 API keys exist inside the Sprite VM** — while genuinely corrupting `Vault Brief` (`HTTP 500`).
+3. **Rewind the Entire Linux OS (`Rewind Whole OS (~300ms)` or Voice `"Undo!"`):** Triggers a real out-of-band Fly.io Sprite Checkpoint Restore (`POST /v1/sprites/{name}/restore`) with a live millisecond stopwatch. `Vault Brief` snaps back healthy (`HTTP 200`) while your newly added **Box** file and **Pinecone** memories survive **100% intact**.
+4. **Verify Scoped Sharing (`WorkOS Guest Share`):** Mint a single-app read-only WorkOS guest token (`vault-brief:read`) and click **Verify Live WorkOS Enforcement** to observe `HTTP 200` on `vault-brief` and `HTTP 403` blocked on `app-forge`.
+5. **Grow Your OS (`App Forge` & `Voice Studio`):** Click any 1-click `.wav` voice command chip (no microphone required) or type a prompt in **App Forge** to auto-checkpoint the Sprite, generate a live executable Python micro-app on disk, inspect its Python source, and run it right from your Dock.
 
-- `sprite-runtime/` — FastAPI persistent personal OS runtime living inside the Fly.io Sprite (`:8080`, zero API keys on disk/env).
-- `control-plane/` — Out-of-band Fly.io Sprites lifecycle orchestrator (`:8090`, holds `SPRITES_CONTROL_TOKEN` strictly outside the Sprite for checkpoint create/restore).
-- `web/` — Zero-friction Personal OS Desktop HUD (React + TypeScript + Tailwind).
-- `scripts/judge_verify.py` — One-command independent health, zero-secret, and rollback verifier.
+---
 
-## Quick Start (Local)
+## Why Fly.io Sprites Is Structurally Irreplaceable Here
+
+| Primitive | How SpriteOS Uses It |
+| :--- | :--- |
+| **Persistent Sleep-to-Zero Linux VM** | Hosts your personal OS, native audio processing, and dynamically forged Python micro-apps on persistent disk waking instantly on HTTP. |
+| **~300ms Copy-on-Write Whole-VM Restore** | Snapshots the mutable OS layer before every app mutation; heals rogue updates or broken self-modifications in milliseconds. |
+| **Zero-Secret Sprites Connectors Gateway** | All outbound calls to **Box**, **Pinecone**, **Deepgram**, and **WorkOS** route through `https://api.sprites.dev/v1/gateway/<provider>` with **no `Authorization` header** inside the Sprite. |
+| **State-vs-Code Isolation** | Durable user files (**Box**) and cross-app semantic memory (**Pinecone**) live outside the Sprite filesystem overlay so whole-VM rollbacks never erase user data. |
+| **Out-of-Band Control Plane** | `SPRITES_CONTROL_TOKEN` lives strictly inside `control-plane/` outside the Sprite VM; even root RCE inside the Sprite cannot steal keys or tamper with checkpoints. |
+
+---
+
+## Partner Integrations (All Load-Bearing)
+
+- **Box (`box` connector):** Durable personal vault holding receipts, contracts, user-added notes, and generated clean Markdown audit reports outside the Sprite rollback boundary.
+- **Pinecone (`pinecone` connector):** Shared cross-app personal semantic memory uniting `Vault Brief`, `Voice Studio`, and newly forged micro-apps.
+- **Deepgram (`deepgram` connector):** Nova-3 speech transcription powering `Voice Studio` (4 instant 1-click `.wav` voice command chips including voice-triggered `"Undo!"` OS restore, plus live audio upload).
+- **WorkOS (`workos` connector):** Scoped single-app guest sharing (`vault-brief:read` isolated from the rest of the OS) plus an immutable Audit Trail of every analysis, forge, chaos event, and share.
+
+---
+
+## Independent 1-Command Verification
 
 ```bash
-cp .env.example .env
+# Start all 3 services locally (Windows PowerShell)
+.\scripts\start_local.ps1
 
-# 1. Sprite Runtime (:8080)
-cd sprite-runtime && uv sync && uv run uvicorn app.main:app --port 8080 --reload
-
-# 2. Control Plane (:8090)
-cd control-plane && uv sync && uv run uvicorn app.main:app --port 8090 --reload
-
-# 3. Desktop HUD (:5173)
-cd web && npm install && npm run dev
-
-# 4. Run 1-command verifier
+# Run the 9-check independent judge verifier
 python scripts/judge_verify.py
 ```
 
-## Security Model
+The verifier independently confirms:
+- `0` forbidden secrets in the Sprite runtime environment
+- Control-plane token isolation outside the Sprite
+- Real Box + Pinecone audit, Deepgram WAV transcription, and live Python micro-app forging
+- Live Rogue Update subprocess harvesting `0` secrets and triggering a real `HTTP 500` crash
+- Real Checkpoint `v0` restore returning `HTTP 200` with identical external Box+Pinecone SHA-256 checksum
+- Live WorkOS guest scope enforcement (`200` granted on `vault-brief`, `403` denied on `app-forge`)
 
-Inside the Fly.io Sprite, all partner integrations (**Box**, **Pinecone**, **Deepgram**, **WorkOS**) route through `https://api.sprites.dev/v1/gateway/<provider>/<path>` with **no `Authorization` header** — the Fly.io Sprites Gateway authenticates the Sprite and injects organization-level credentials outside the VM boundary. See `docs/SECURITY.md` for details.
+## Architecture & Security
+
+- `sprite-runtime/` — FastAPI persistent personal OS runtime (`:8080`, zero API keys inside VM).
+- `control-plane/` — Isolated Fly.io Sprites checkpoint/restore orchestrator (`:8090`, Fly Machine deployable via `control-plane/fly.toml`).
+- `web/` — Zero-friction Personal OS Desktop HUD (React 19 + TypeScript + Tailwind v4, Vercel-ready via `web/vercel.json`).
+- See [docs/SECURITY.md](docs/SECURITY.md) for the trust boundary specification.

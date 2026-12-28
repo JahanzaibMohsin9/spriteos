@@ -128,6 +128,7 @@ def list_forged_apps() -> list[dict[str, Any]]:
                     "file_path": f"app/microapps/generated/{py_file.name}",
                     "status": "healthy",
                     "items": mod.STATE_ITEMS,
+                    "source_code": py_file.read_text(encoding="utf-8"),
                 }
             )
         except Exception as exc:

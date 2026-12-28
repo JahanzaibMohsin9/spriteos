@@ -228,13 +228,15 @@ async def restore_checkpoint(req: RestoreCheckpointRequest) -> dict[str, Any]:
     # Notify runtime to reload restored modules (in local mode) & poll /health for real wake latency
     t_wake = time.perf_counter()
     runtime_health: dict[str, Any] = {}
-    async with httpx.AsyncClient(timeout=5.0) as client:
+    poll_timeout = 5.0 if SPRITEOS_MODE == "sprite" else 0.5
+    max_polls = 20 if SPRITEOS_MODE == "sprite" else 4
+    async with httpx.AsyncClient(timeout=poll_timeout) as client:
         if SPRITEOS_MODE != "sprite":
             try:
                 await client.post(f"{SPRITE_RUNTIME_URL}/api/internal/reload-after-restore")
             except Exception:
                 pass
-        for _ in range(20):
+        for _ in range(max_polls):
             try:
                 h = await client.get(f"{SPRITE_RUNTIME_URL}/health")
                 if h.status_code == 200:

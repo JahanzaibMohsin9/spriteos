@@ -52,8 +52,13 @@ def test_voice_studio_wav_chips_and_dispatch() -> None:
     presets = client.get("/api/apps/voice-studio/presets")
     assert presets.status_code == 200
     items = presets.json()["presets"]
-    assert len(items) == 3
+    assert len(items) == 4
     assert items[0]["audio_info"]["bytes"] > 1000
+
+    wav = client.get("/api/apps/voice-studio/chip/chip_undo_os.wav")
+    assert wav.status_code == 200
+    assert wav.headers["content-type"] == "audio/wav"
+    assert wav.content[:4] == b"RIFF"
 
     run = client.post("/api/apps/voice-studio/run-preset", json={"preset_id": "chip_memory_lease"})
     assert run.status_code == 200
@@ -99,6 +104,23 @@ def test_rogue_update_zero_secrets_and_genuine_crash() -> None:
     _restore_vault_health_file()
     recovered = client.get("/api/apps/vault-brief/files")
     assert recovered.status_code == 200
+
+
+def test_add_custom_box_doc_and_pinecone_recall() -> None:
+    _restore_vault_health_file()
+    res = client.post(
+        "/api/apps/vault-brief/documents",
+        json={
+            "filename": "Judge_Proof_Invoice.txt",
+            "content": "Vendor: Acme AI. New Rate: $249.00 (+24.5% hike). Must survive 300ms OS rewind.",
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["file"]["name"] == "Judge_Proof_Invoice.txt"
+
+    q = client.post("/api/apps/vault-brief/query", json={"query": "Acme AI survive rewind"})
+    assert q.status_code == 200
+    assert any("acme" in m["text"].lower() for m in q.json()["matches"])
 
 
 def test_workos_scoped_guest_sharing_enforces_scope() -> None:
