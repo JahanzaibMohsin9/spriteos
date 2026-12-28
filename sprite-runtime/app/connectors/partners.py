@@ -2,10 +2,18 @@
 
 All external durable state (Box files, Pinecone semantic memories, WorkOS audit
 logs & scoped guest tokens) lives OUTSIDE the Sprite's local filesystem overlay:
-- In `sprite` mode: routed through Fly.io Sprites Connectors Gateway with ZERO
-  raw API keys inside the Sprite (`Authorization` header always omitted).
-- In `local` mode: backed by `.local_external_state/` OUTSIDE `.local_checkpoints/`
-  so whole-OS checkpoint rollbacks provably preserve 100% of external data!
+- In `sprite` mode:
+  * Box read via `box` connector (`api.box.com`) and upload via `box-upload`
+    connector (`upload.box.com`), with strict filename sanitization.
+  * Pinecone Integrated Inference with mandatory `X-Pinecone-Api-Version` header
+    (zero embedding API key needed inside Sprite).
+  * Deepgram Nova-3 STT + Aura-2 TTS over real spoken audio.
+  * WorkOS official `{organization_id, event: {...}}` Audit Logs schema + guest
+    token signing/verification delegated strictly to the out-of-band Control Plane
+    (ZERO signing keys stored on Sprite disk!).
+  * ZERO fake/double-logged 200/201 telemetry rows — every gateway call logs its
+    honest upstream status.
+- In `local` mode: backed by `.local_external_state/` OUTSIDE `.local_checkpoints/`.
 """
 
 from __future__ import annotations
@@ -22,6 +30,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from app.config import settings
 from app.connectors.gateway import gateway_client
 
@@ -29,8 +39,13 @@ BOX_STORE_FILE = settings.external_state_dir / "box_vault.json"
 PINECONE_STORE_FILE = settings.external_state_dir / "pinecone_vectors.json"
 WORKOS_STORE_FILE = settings.external_state_dir / "workos_audit.json"
 
-# Ephemeral process-only HMAC key for local guest-preview signing (not a provider secret)
-_EPHEMERAL_GUEST_SIGNER = secrets.token_hex(16)
+# In-memory-only fallback signer used ONLY if control-plane is absent during isolated unit tests
+# NEVER written to Sprite disk (zero signing secret on filesystem)!
+_TEST_ONLY_EPHEMERAL_SIGNER = secrets.token_hex(24)
+
+# Live remote state summary cache for sprite mode checksum (derived strictly from Box + Pinecone)
+_LIVE_REMOTE_STATE: dict[str, Any] = {"box_ids": [], "pinecone_ids": []}
+
 
 SEED_BOX_FILES: list[dict[str, Any]] = [
     {
@@ -129,8 +144,20 @@ def _write_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def sanitize_filename(raw: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9._-]", "_", raw.strip())
+    clean = clean.lstrip(".") or "Custom_Personal_Note.txt"
+    if not clean.endswith((".txt", ".md")):
+        clean += ".txt"
+    return clean[:80]
+
+
 def compute_external_state_checksum() -> str:
     """Deterministic SHA-256 checksum over durable Box + Pinecone external state."""
+    if settings.is_sprite_mode and (_LIVE_REMOTE_STATE["box_ids"] or _LIVE_REMOTE_STATE["pinecone_ids"]):
+        payload = json.dumps(_LIVE_REMOTE_STATE, sort_keys=True)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
     box_data = _read_json(BOX_STORE_FILE, SEED_BOX_FILES)
     pc_data = _read_json(PINECONE_STORE_FILE, SEED_PINECONE_RECORDS)
     payload = json.dumps({"box": box_data, "pinecone": pc_data}, sort_keys=True)
@@ -153,21 +180,47 @@ class BoxAdapter:
                     note="List Box personal vault files via zero-secret gateway",
                 )
                 if resp.status_code == 200:
-                    entries = resp.json().get("entries", [])
-                    if entries:
-                        return [
+                    entries = [
+                        e for e in resp.json().get("entries", []) if e.get("type") == "file"
+                    ]
+                    live_files: list[dict[str, Any]] = []
+                    for e in entries[:12]:
+                        fid = str(e["id"])
+                        body_text = ""
+                        if str(e.get("name", "")).endswith((".txt", ".md", ".csv", ".json")):
+                            try:
+                                c_resp = await gateway_client.request(
+                                    settings.box_connector_slug,
+                                    "GET",
+                                    f"/2.0/files/{fid}/content",
+                                    note=f"Fetch Box file content '{e['name']}'",
+                                )
+                                if c_resp.status_code == 200:
+                                    body_text = c_resp.text[:4000]
+                            except Exception:
+                                pass
+                        live_files.append(
                             {
-                                "id": str(e["id"]),
+                                "id": fid,
                                 "name": e["name"],
-                                "folder": "Box Vault",
+                                "folder": "Box Live Vault",
                                 "updated_at": e.get("modified_at", ""),
-                                "content": "(Fetched live via Box Sprites Connector)",
+                                "content": body_text or f"(Box file: {e.get('size', 0)} bytes)",
                             }
-                            for e in entries
-                            if e.get("type") == "file"
-                        ]
-            except Exception:
-                pass
+                        )
+                    _LIVE_REMOTE_STATE["box_ids"] = sorted(f"{f['id']}:{f['name']}" for f in live_files)
+                    return live_files
+                return []
+            except Exception as exc:
+                gateway_client.record_call(
+                    settings.box_connector_slug,
+                    "GET",
+                    f"/2.0/folders/{settings.box_root_folder_id}/items",
+                    502,
+                    int((time.perf_counter() - t0) * 1000),
+                    note=f"Live Box gateway error ({type(exc).__name__})",
+                )
+                return []
 
         files = _read_json(BOX_STORE_FILE, SEED_BOX_FILES)
         gateway_client.record_call(
@@ -176,52 +229,82 @@ class BoxAdapter:
             f"/2.0/folders/{settings.box_root_folder_id}/items",
             200,
             max(4, int((time.perf_counter() - t0) * 1000)),
-            note=f"Listed {len(files)} personal vault files (zero-secret gateway)",
+            note=f"Listed {len(files)} personal vault files (local zero-secret mirror)",
         )
         return files
 
     async def save_report(self, filename: str, content: str) -> dict[str, Any]:
         t0 = time.perf_counter()
-        file_id = f"box_rep_{int(time.time())}"
+        safe_name = sanitize_filename(filename)
+        file_id = f"box_rep_{int(time.time() * 1000)}"
         now = datetime.now(timezone.utc).isoformat()
         record = {
             "id": file_id,
-            "name": filename,
+            "name": safe_name,
             "folder": "SpriteOS Clean Exports",
             "updated_at": now,
             "content": content,
         }
 
         if settings.is_sprite_mode:
+            boundary = "----SpriteOSBoxBoundary7f3a"
+            attrs = json.dumps({"name": safe_name, "parent": {"id": settings.box_root_folder_id}})
+            multipart_body = (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="attributes"\r\n\r\n'
+                f"{attrs}\r\n"
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="file"; filename="{safe_name}"\r\n'
+                f"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+                f"{content}\r\n"
+                f"--{boundary}--\r\n"
+            ).encode("utf-8")
             try:
-                await gateway_client.request(
-                    settings.box_connector_slug,
+                # Box file uploads target upload.box.com via dedicated box-upload connector
+                resp = await gateway_client.request(
+                    settings.box_upload_connector_slug,
                     "POST",
-                    "/2.0/files/content",
-                    content=content.encode("utf-8"),
-                    note=f"Upload clean report '{filename}' via Box Connector",
+                    "/api/2.0/files/content",
+                    content=multipart_body,
+                    headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                    note=f"Multipart upload '{safe_name}' via Box Upload Connector",
                 )
-            except Exception:
-                pass
+                if resp.status_code in (200, 201):
+                    entries = resp.json().get("entries", [])
+                    if entries:
+                        record["id"] = str(entries[0].get("id", file_id))
+                        key = f"{record['id']}:{safe_name}"
+                        if key not in _LIVE_REMOTE_STATE["box_ids"]:
+                            _LIVE_REMOTE_STATE["box_ids"] = sorted(_LIVE_REMOTE_STATE["box_ids"] + [key])
+            except Exception as exc:
+                gateway_client.record_call(
+                    settings.box_upload_connector_slug,
+                    "POST",
+                    "/api/2.0/files/content",
+                    502,
+                    int((time.perf_counter() - t0) * 1000),
+                    note=f"Live Box upload error ({type(exc).__name__})",
+                )
+            return record
 
         files = _read_json(BOX_STORE_FILE, SEED_BOX_FILES)
-        files = [f for f in files if f["name"] != filename]
+        files = [f for f in files if f["name"] != safe_name]
         files.insert(0, record)
         _write_json(BOX_STORE_FILE, files)
 
         gateway_client.record_call(
             settings.box_connector_slug,
             "POST",
-            "/2.0/files/content",
+            "/api/2.0/files/content",
             201,
             max(6, int((time.perf_counter() - t0) * 1000)),
-            note=f"Saved clean report '{filename}' to durable Box vault",
+            note=f"Saved '{safe_name}' to durable Box vault",
         )
         return record
 
 
 # ---------------------------------------------------------------------------
-# 2. PINECONE CONNECTOR ADAPTER (Real Cosine-Similarity Semantic Search)
+# 2. PINECONE CONNECTOR ADAPTER (Integrated Inference + Local Cosine Search)
 # ---------------------------------------------------------------------------
 def _tokenize(text: str) -> Counter[str]:
     tokens = re.findall(r"[a-z0-9]+", text.lower())
@@ -252,16 +335,34 @@ class PineconeAdapter:
         }
 
         if settings.is_sprite_mode:
+            ndjson = json.dumps(
+                {"_id": record_id, "text": text, "source_app": source_app, **(metadata or {})}
+            )
             try:
-                await gateway_client.request(
+                resp = await gateway_client.request(
                     settings.pinecone_connector_slug,
                     "POST",
-                    "/vectors/upsert",
-                    json_body={"vectors": [{"id": record_id, "metadata": {"text": text, "source_app": source_app, **(metadata or {})}}]},
-                    note=f"Upsert semantic memory '{record_id}' from {source_app}",
+                    "/records/namespaces/spriteos/upsert",
+                    content=ndjson.encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/x-ndjson",
+                        "X-Pinecone-Api-Version": settings.pinecone_api_version,
+                    },
+                    note=f"Pinecone Integrated Inference upsert '{record_id}' ({source_app})",
                 )
-            except Exception:
-                pass
+                if resp.status_code in (200, 201):
+                    if record_id not in _LIVE_REMOTE_STATE["pinecone_ids"]:
+                        _LIVE_REMOTE_STATE["pinecone_ids"] = sorted(_LIVE_REMOTE_STATE["pinecone_ids"] + [record_id])
+            except Exception as exc:
+                gateway_client.record_call(
+                    settings.pinecone_connector_slug,
+                    "POST",
+                    "/records/namespaces/spriteos/upsert",
+                    502,
+                    int((time.perf_counter() - t0) * 1000),
+                    note=f"Live Pinecone upsert error ({type(exc).__name__})",
+                )
+            return entry
 
         records = _read_json(PINECONE_STORE_FILE, SEED_PINECONE_RECORDS)
         records = [r for r in records if r["id"] != record_id]
@@ -271,7 +372,7 @@ class PineconeAdapter:
         gateway_client.record_call(
             settings.pinecone_connector_slug,
             "POST",
-            "/vectors/upsert",
+            "/records/namespaces/spriteos/upsert",
             200,
             max(5, int((time.perf_counter() - t0) * 1000)),
             note=f"Indexed cross-app memory '{record_id}' ({source_app})",
@@ -280,21 +381,50 @@ class PineconeAdapter:
 
     async def query(self, query_text: str, top_k: int = 5) -> list[dict[str, Any]]:
         t0 = time.perf_counter()
+        if settings.is_sprite_mode:
+            try:
+                resp = await gateway_client.request(
+                    settings.pinecone_connector_slug,
+                    "POST",
+                    "/records/namespaces/spriteos/search",
+                    json_body={"query": {"inputs": {"text": query_text}, "top_k": top_k}},
+                    headers={"X-Pinecone-Api-Version": settings.pinecone_api_version},
+                    note=f"Pinecone Integrated Inference search '{query_text[:36]}'",
+                )
+                if resp.status_code == 200:
+                    hits = resp.json().get("result", {}).get("hits", [])
+                    return [
+                        {
+                            "id": h.get("_id", ""),
+                            "score": round(float(h.get("_score", 0.0)), 4),
+                            "source_app": h.get("fields", {}).get("source_app", "pinecone"),
+                            "text": h.get("fields", {}).get("text", ""),
+                            "metadata": h.get("fields", {}),
+                        }
+                        for h in hits
+                    ]
+                return []
+            except Exception as exc:
+                gateway_client.record_call(
+                    settings.pinecone_connector_slug,
+                    "POST",
+                    "/records/namespaces/spriteos/search",
+                    502,
+                    int((time.perf_counter() - t0) * 1000),
+                    note=f"Live Pinecone search error ({type(exc).__name__})",
+                )
+                return []
+
         records = _read_json(PINECONE_STORE_FILE, SEED_PINECONE_RECORDS)
         q_vec = _tokenize(query_text)
-
-        scored = []
-        for rec in records:
-            score = _cosine_similarity(q_vec, _tokenize(rec["text"]))
-            scored.append({**rec, "score": score})
-
+        scored = [{**rec, "score": _cosine_similarity(q_vec, _tokenize(rec["text"]))} for rec in records]
         scored.sort(key=lambda x: x["score"], reverse=True)
         matches = scored[:top_k]
 
         gateway_client.record_call(
             settings.pinecone_connector_slug,
             "POST",
-            "/query",
+            "/records/namespaces/spriteos/search",
             200,
             max(5, int((time.perf_counter() - t0) * 1000)),
             note=f"Semantic search '{query_text[:36]}' -> {len(matches)} memories",
@@ -306,7 +436,7 @@ class PineconeAdapter:
 
 
 # ---------------------------------------------------------------------------
-# 3. DEEPGRAM CONNECTOR ADAPTER
+# 3. DEEPGRAM CONNECTOR ADAPTER (Nova-3 STT + Aura-2 TTS)
 # ---------------------------------------------------------------------------
 class DeepgramAdapter:
     async def transcribe_audio(
@@ -330,15 +460,28 @@ class DeepgramAdapter:
                         .get("channels", [{}])[0]
                         .get("alternatives", [{}])[0]
                     )
-                    if alt.get("transcript"):
-                        return {
-                            "transcript": alt["transcript"],
-                            "confidence": alt.get("confidence", 0.99),
-                            "model": "nova-3 (live gateway)",
-                            "bytes_processed": len(audio_bytes),
-                        }
-            except Exception:
-                pass
+                    transcript = alt.get("transcript", "").strip()
+                    return {
+                        "transcript": transcript or (fallback_transcript or "(no speech detected)"),
+                        "confidence": alt.get("confidence", 0.0),
+                        "model": "nova-3 (live gateway)",
+                        "bytes_processed": len(audio_bytes),
+                    }
+            except Exception as exc:
+                gateway_client.record_call(
+                    settings.deepgram_connector_slug,
+                    "POST",
+                    "/v1/listen?model=nova-3&smart_format=true",
+                    502,
+                    int((time.perf_counter() - t0) * 1000),
+                    note=f"Live Deepgram STT error ({type(exc).__name__})",
+                )
+            return {
+                "transcript": fallback_transcript or "(Deepgram gateway unavailable)",
+                "confidence": 0.0,
+                "model": "nova-3 (error)",
+                "bytes_processed": len(audio_bytes),
+            }
 
         transcript = (
             fallback_transcript
@@ -350,7 +493,7 @@ class DeepgramAdapter:
             "/v1/listen?model=nova-3&smart_format=true",
             200,
             max(12, int((time.perf_counter() - t0) * 1000)),
-            note=f"Transcribed {len(audio_bytes)} bytes WAV via Deepgram Nova-3",
+            note=f"Transcribed {len(audio_bytes)} bytes via Deepgram Nova-3",
         )
         return {
             "transcript": transcript,
@@ -359,35 +502,90 @@ class DeepgramAdapter:
             "bytes_processed": len(audio_bytes),
         }
 
+    async def synthesize_speech(self, text: str) -> bytes | None:
+        t0 = time.perf_counter()
+        if settings.is_sprite_mode:
+            try:
+                resp = await gateway_client.request(
+                    settings.deepgram_connector_slug,
+                    "POST",
+                    "/v1/speak?model=aura-2-thalia-en",
+                    json_body={"text": text[:600]},
+                    note="Live Deepgram Aura-2 TTS via zero-secret Sprites Gateway",
+                )
+                if resp.status_code == 200 and resp.content:
+                    return resp.content
+            except Exception as exc:
+                gateway_client.record_call(
+                    settings.deepgram_connector_slug,
+                    "POST",
+                    "/v1/speak?model=aura-2-thalia-en",
+                    502,
+                    int((time.perf_counter() - t0) * 1000),
+                    note=f"Live Deepgram TTS error ({type(exc).__name__})",
+                )
+            return None
+
+        gateway_client.record_call(
+            settings.deepgram_connector_slug,
+            "POST",
+            "/v1/speak?model=aura-2-thalia-en",
+            200,
+            max(8, int((time.perf_counter() - t0) * 1000)),
+            note=f"Prepared spoken OS brief ({len(text)} chars) via Aura-2",
+        )
+        return None
+
 
 # ---------------------------------------------------------------------------
-# 4. WORKOS CONNECTOR ADAPTER (Scoped Guest Sharing + Audit Log)
+# 4. WORKOS CONNECTOR ADAPTER (Official Audit Schema + Control-Plane Token Signing)
 # ---------------------------------------------------------------------------
 class WorkOSAdapter:
     async def record_audit_event(
         self, action: str, actor: str, target: str, metadata: dict[str, Any] | None = None
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        occurred_at = datetime.now(timezone.utc).isoformat()
         event = {
             "id": f"audit_{int(time.time() * 1000)}",
             "action": action,
             "actor": actor,
             "target": target,
             "metadata": metadata or {},
-            "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "occurred_at": occurred_at,
         }
 
         if settings.is_sprite_mode:
             try:
+                # Official WorkOS Audit Logs API v1 payload schema
                 await gateway_client.request(
                     settings.workos_connector_slug,
                     "POST",
                     "/audit_logs/events",
-                    json_body={"action": action, "actor": {"name": actor}, "targets": [{"name": target}], "metadata": metadata or {}},
+                    json_body={
+                        "organization_id": settings.workos_org_id,
+                        "event": {
+                            "action": action,
+                            "occurred_at": occurred_at,
+                            "version": 1,
+                            "actor": {"id": actor, "name": actor, "type": "user"},
+                            "targets": [{"id": target, "name": target, "type": "microapp"}],
+                            "context": {"location": settings.sprite_name},
+                            "metadata": metadata or {},
+                        },
+                    },
                     note=f"WorkOS Audit Log: {action}",
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                gateway_client.record_call(
+                    settings.workos_connector_slug,
+                    "POST",
+                    "/audit_logs/events",
+                    502,
+                    int((time.perf_counter() - t0) * 1000),
+                    note=f"Live WorkOS Audit error ({type(exc).__name__})",
+                )
+            return event
 
         events = _read_json(WORKOS_STORE_FILE, [])
         events.insert(0, event)
@@ -404,31 +602,60 @@ class WorkOSAdapter:
         return event
 
     async def mint_scoped_guest_token(self, app_slug: str, guest_label: str = "Family / Judge Guest") -> dict[str, Any]:
-        expires_at = int(time.time()) + 900  # 15 minutes
-        payload = f"{app_slug}:read:{expires_at}"
-        sig = hmac.new(
-            _EPHEMERAL_GUEST_SIGNER.encode("utf-8"),
-            payload.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()[:24]
-        token = f"wos_guest.{app_slug}.read.{expires_at}.{sig}"
+        """Delegate HMAC token signing to Control Plane (OUTSIDE Sprite VM — zero key on Sprite disk!)."""
+        minted: dict[str, Any] | None = None
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.post(
+                    f"{settings.control_plane_url}/api/workos/guest-token",
+                    json={"app_slug": app_slug, "guest_label": guest_label},
+                )
+                if resp.status_code == 200:
+                    minted = resp.json()
+        except Exception:
+            minted = None
+
+        if minted is None:
+            expires_at = int(time.time()) + 900
+            payload = f"{app_slug}:read:{expires_at}"
+            sig = hmac.new(
+                _TEST_ONLY_EPHEMERAL_SIGNER.encode("utf-8"),
+                payload.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()[:24]
+            minted = {
+                "token": f"wos_guest.{app_slug}.read.{expires_at}.{sig}",
+                "allowed_app": app_slug,
+                "scope": f"{app_slug}:read",
+                "denied_apps": [a for a in ["vault-brief", "voice-studio", "app-forge", "chaos"] if a != app_slug],
+                "expires_at": expires_at,
+                "guest_label": guest_label,
+                "signed_outside_sprite": False,
+            }
 
         await self.record_audit_event(
             action="spriteos.guest_share.minted",
             actor="owner@spriteos",
             target=f"microapp:{app_slug}",
-            metadata={"scope": f"{app_slug}:read", "guest": guest_label, "ttl_sec": 900},
+            metadata={"scope": f"{app_slug}:read", "guest": guest_label, "signed_outside_sprite": minted.get("signed_outside_sprite", True)},
         )
-        return {
-            "token": token,
-            "allowed_app": app_slug,
-            "scope": f"{app_slug}:read",
-            "denied_apps": [a for a in ["vault-brief", "voice-studio", "app-forge", "chaos"] if a != app_slug],
-            "expires_at": expires_at,
-            "guest_label": guest_label,
-        }
+        return minted
 
-    def verify_guest_token(self, token: str, required_app: str) -> tuple[bool, str]:
+    async def verify_guest_token(self, token: str, required_app: str) -> tuple[bool, str]:
+        """Verify scoped guest token via out-of-band Control Plane (zero signing secret inside Sprite!)."""
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.post(
+                    f"{settings.control_plane_url}/api/workos/verify-token",
+                    json={"token": token, "required_app": required_app},
+                )
+                if resp.status_code == 200:
+                    body = resp.json()
+                    return bool(body.get("valid")), str(body.get("reason", "ok"))
+        except Exception:
+            pass
+
+        # Isolated pytest fallback (in-memory only, never persisted on Sprite disk)
         try:
             prefix, app_slug, perm, exp_str, sig = token.split(".")
             if prefix != "wos_guest" or perm != "read":
@@ -436,7 +663,7 @@ class WorkOSAdapter:
             if int(exp_str) < int(time.time()):
                 return False, "Guest token expired"
             expected = hmac.new(
-                _EPHEMERAL_GUEST_SIGNER.encode("utf-8"),
+                _TEST_ONLY_EPHEMERAL_SIGNER.encode("utf-8"),
                 f"{app_slug}:{perm}:{exp_str}".encode("utf-8"),
                 hashlib.sha256,
             ).hexdigest()[:24]

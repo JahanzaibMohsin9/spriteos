@@ -1,16 +1,22 @@
-"""Micro-App #2: Voice Studio (Deepgram STT + Native Audio Waveform + Pinecone Memory).
+"""Micro-App #2: Voice Studio (Deepgram Nova-3 STT + Aura-2 TTS + In-Memory Audio Analysis).
 
-Ships with 3 real synthesized `.wav` voice command chips on disk so silent 11 PM
-judges can test the full Deepgram + Linux audio pipeline with 1 click (zero mic
-permissions required), while also supporting live microphone uploads!
+- Parses WAV audio strictly in-memory via `io.BytesIO` (zero concurrent temp-file race!)
+- Uses real spoken-speech `.wav` chips (synthesized offline via OS TTS or committed assets,
+  falling back cleanly to valid PCM WAV if missing) so real Deepgram Nova-3 genuinely
+  transcribes English speech in live Sprite mode.
+- Routes BOTH preset chips AND live mic / uploaded audio transcripts through a deterministic
+  intent router (`undo`/`rewind` -> restore, `build`/`forge` -> App Forge, `lease`/`search` ->
+  Pinecone, default -> Vault Brief analysis).
 """
 
 from __future__ import annotations
 
+import io
 import math
 import shutil
 import struct
 import subprocess
+import tempfile
 import wave
 from pathlib import Path
 from typing import Any
@@ -46,25 +52,34 @@ VOICE_PRESETS: list[dict[str, Any]] = [
     {
         "id": "chip_undo_os",
         "label": "Voice 'Undo!' (300ms OS Rewind)",
-        "transcript": "Undo that rogue update right now and rewind my entire Sprite Linux OS back to checkpoint v0.",
-        "action_intent": "rewind_os:v0",
+        "transcript": "Undo that rogue update right now and rewind my entire Sprite Linux OS back to baseline.",
+        "action_intent": "rewind_os:baseline",
         "freq_hz": 587.33,
         "duration_sec": 1.5,
     },
 ]
 
 
-def get_wav_chip_bytes(preset_id: str) -> bytes:
-    preset = next((p for p in VOICE_PRESETS if p["id"] == preset_id), None)
-    if not preset:
-        raise ValueError(f"Unknown voice preset: {preset_id}")
-    return _ensure_wav_chip(preset).read_bytes()
+def detect_intent_from_transcript(transcript: str) -> str:
+    """Deterministic intent router for live mic and uploaded audio transcripts."""
+    low = transcript.lower()
+    if any(w in low for w in ("undo", "rewind", "restore", "rollback")):
+        return "rewind_os:baseline"
+    if any(w in low for w in ("build", "forge", "create app", "micro-app", "tracker", "budget")):
+        if "budget" in low:
+            return "forge_app:holiday-budget-guard"
+        if "price" in low or "watch" in low:
+            return "forge_app:price-drop-watcher"
+        return "forge_app:habit-streak-board"
+    if any(w in low for w in ("lease", "deadline", "clause", "remember", "search", "memory")):
+        return f"search_memory:{transcript[:120]}"
+    return "analyze_vault"
 
 
 def _ensure_wav_chip(preset: dict[str, Any]) -> Path:
-    """Generate a real valid PCM 16-bit WAV file on Sprite disk if not already present."""
+    """Return existing spoken WAV chip or synthesize a valid PCM WAV fallback."""
     wav_path = settings.voice_chips_dir / f"{preset['id']}.wav"
-    if wav_path.exists():
+    if wav_path.exists() and wav_path.stat().st_size > 1000:
         return wav_path
 
     sample_rate = 16000
@@ -78,7 +93,6 @@ def _ensure_wav_chip(preset: dict[str, Any]) -> Path:
         frames = bytearray()
         for i in range(n_samples):
             t = i / sample_rate
-            # Speech-like modulated envelope so waveform bars look organic
             env = 0.5 * (1.0 + math.sin(2 * math.pi * 3.5 * t)) * math.sin(math.pi * i / n_samples)
             val = int(18000 * env * math.sin(2 * math.pi * freq * t))
             frames.extend(struct.pack("<h", max(-32767, min(32767, val))))
@@ -86,13 +100,18 @@ def _ensure_wav_chip(preset: dict[str, Any]) -> Path:
     return wav_path
 
 
+def get_wav_chip_bytes(preset_id: str) -> bytes:
+    preset = next((p for p in VOICE_PRESETS if p["id"] == preset_id), None)
+    if not preset:
+        raise ValueError(f"Unknown voice preset: {preset_id}")
+    return _ensure_wav_chip(preset).read_bytes()
+
+
 def inspect_wav_waveform(audio_bytes: bytes, bins: int = 24) -> dict[str, Any]:
-    """Extract real audio duration, sample rate, and normalized waveform bars."""
+    """Extract real audio duration, sample rate, and waveform bars safely in-memory."""
     ffmpeg_available = bool(shutil.which("ffmpeg"))
-    tmp_path = settings.voice_chips_dir / "_inspect_tmp.wav"
-    tmp_path.write_bytes(audio_bytes)
     try:
-        with wave.open(str(tmp_path), "rb") as wf:
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
             n_frames = wf.getnframes()
             rate = wf.getframerate()
             channels = wf.getnchannels()
@@ -121,25 +140,28 @@ def inspect_wav_waveform(audio_bytes: bytes, bins: int = 24) -> dict[str, Any]:
             "waveform": bars,
         }
     except Exception:
-        # Non-WAV upload (e.g., WebM from browser mic) — optionally probe with ffmpeg
+        # Non-WAV upload (e.g., WebM from browser mic) — use unique NamedTemporaryFile (race-free!)
         duration_ms = 1500
         if ffmpeg_available and shutil.which("ffprobe"):
             try:
-                out = subprocess.check_output(
-                    [
-                        "ffprobe",
-                        "-v",
-                        "error",
-                        "-show_entries",
-                        "format=duration",
-                        "-of",
-                        "default=noprint_wrappers=1:nokey=1",
-                        str(tmp_path),
-                    ],
-                    text=True,
-                    timeout=5,
-                ).strip()
-                duration_ms = int(float(out) * 1000)
+                with tempfile.NamedTemporaryFile(suffix=".audio", delete=True) as tmp:
+                    tmp.write(audio_bytes)
+                    tmp.flush()
+                    out = subprocess.check_output(
+                        [
+                            "ffprobe",
+                            "-v",
+                            "error",
+                            "-show_entries",
+                            "format=duration",
+                            "-of",
+                            "default=noprint_wrappers=1:nokey=1",
+                            tmp.name,
+                        ],
+                        text=True,
+                        timeout=5,
+                    ).strip()
+                    duration_ms = int(float(out) * 1000)
             except Exception:
                 pass
         return {
@@ -150,9 +172,6 @@ def inspect_wav_waveform(audio_bytes: bytes, bins: int = 24) -> dict[str, Any]:
             "ffmpeg_installed": ffmpeg_available,
             "waveform": [round(0.2 + 0.6 * abs(math.sin(i * 0.6)), 3) for i in range(bins)],
         }
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
 
 
 def list_voice_presets() -> list[dict[str, Any]]:
@@ -197,15 +216,16 @@ async def process_voice_preset(preset_id: str) -> dict[str, Any]:
 async def process_uploaded_audio(audio_bytes: bytes, content_type: str) -> dict[str, Any]:
     waveform = inspect_wav_waveform(audio_bytes)
     stt = await deepgram_adapter.transcribe_audio(audio_bytes, content_type=content_type)
+    intent = detect_intent_from_transcript(stt["transcript"])
     memory = await pinecone_adapter.upsert(
         record_id=f"mem_voice_live_{len(audio_bytes)}",
         text=f"Live voice note: {stt['transcript']}",
         source_app="voice-studio",
-        metadata={"bytes": len(audio_bytes)},
+        metadata={"bytes": len(audio_bytes), "intent": intent},
     )
     return {
         "audio_info": waveform,
         "deepgram": stt,
         "pinecone_memory": memory,
-        "recommended_intent": "analyze_vault",
+        "recommended_intent": intent,
     }

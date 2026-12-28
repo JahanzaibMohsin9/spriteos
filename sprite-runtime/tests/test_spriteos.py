@@ -40,6 +40,12 @@ def test_vault_brief_analyze_and_pinecone_search() -> None:
     assert len(data["flagged_items"]) >= 3
     assert data["saved_box_report"]["name"] == "SpriteOS_Holiday_Audit_Brief.md"
 
+    # Idempotency regression check: running analyze twice must NEVER self-ingest its own report!
+    analyze2 = client.post("/api/apps/vault-brief/analyze")
+    assert analyze2.status_code == 200
+    assert analyze2.json()["total_flagged_usd"] == data["total_flagged_usd"]
+    assert analyze2.json()["files_scanned"] == data["files_scanned"]
+
     search = client.post("/api/apps/vault-brief/query", json={"query": "apartment lease 3% cap"})
     assert search.status_code == 200
     matches = search.json()["matches"]
@@ -145,3 +151,53 @@ def test_workos_scoped_guest_sharing_enforces_scope() -> None:
     )
     assert denied.status_code == 403
     assert denied.json()["detail"]["error"] == "WORKOS_SCOPE_DENIED"
+
+
+def test_app_forge_ledger_archetype_computes_live_budget_metrics() -> None:
+    res = client.post(
+        "/api/apps/app-forge/create",
+        json={"prompt": "Build Holiday Budget Guard", "blueprint_slug": "holiday-budget-guard"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["archetype"] == "ledger"
+    assert body["smoke_check"]["metrics"]["total_value"] == 395.0
+    assert body["smoke_check"]["metrics"]["over_cap"] is False
+
+    added = client.post(
+        "/api/apps/generated/holiday-budget-guard/run",
+        json={"add_item": "Smart Coffee Mug $150"},
+    )
+    assert added.status_code == 200
+    metrics = added.json()["metrics"]
+    assert metrics["total_value"] == 545.0
+    assert metrics["over_cap"] is True
+
+    # Year regression: "2027 Lease Reminder" must NOT be parsed as $2027 USD!
+    year_item = client.post(
+        "/api/apps/generated/holiday-budget-guard/run",
+        json={"add_item": "2027 Lease Reminder"},
+    )
+    assert year_item.status_code == 200
+    assert year_item.json()["metrics"]["total_value"] < 600.0
+
+    # Path traversal / invalid slug guard
+    bad_slug = client.post("/api/apps/generated/__init__/run", json={"add_item": "x"})
+    assert bad_slug.status_code == 400
+
+
+def test_voice_speak_and_allowlisted_forensic_audit_cmds() -> None:
+    spk = client.post("/api/apps/voice-studio/speak", json={"text": "SpriteOS recovered in 300ms."})
+    assert spk.status_code == 200
+
+    env_cmd = client.post("/api/chaos/audit-cmd", json={"command": "env-audit"})
+    assert env_cmd.status_code == 200
+    assert "Matches found: 0" in env_cmd.json()["stdout"]
+
+    conn_cmd = client.post("/api/chaos/audit-cmd", json={"command": "connectors-discover"})
+    assert conn_cmd.status_code == 200
+    assert "auth_inside_sprite=None" in conn_cmd.json()["stdout"]
+
+    # Reject arbitrary shell injection attempts!
+    bad_cmd = client.post("/api/chaos/audit-cmd", json={"command": "rm -rf /"})
+    assert bad_cmd.status_code == 400

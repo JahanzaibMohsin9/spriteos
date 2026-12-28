@@ -6,7 +6,7 @@ export const CONTROL_PLANE_URL =
 export async function apiFetch<T>(
   url: string,
   options?: RequestInit,
-): Promise<{ status: number; data: T }> {
+): Promise<{ status: number; ok: boolean; data: T }> {
   const res = await fetch(url, {
     ...options,
     headers: {
@@ -14,6 +14,12 @@ export async function apiFetch<T>(
       ...(options?.headers || {}),
     },
   })
-  const data = (await res.json()) as T
-  return { status: res.status, data }
+  const text = await res.text()
+  let data: unknown
+  try {
+    data = text ? JSON.parse(text) : {}
+  } catch {
+    data = { detail: text || `HTTP ${res.status}` }
+  }
+  return { status: res.status, ok: res.ok, data: data as T }
 }

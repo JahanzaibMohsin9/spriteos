@@ -53,14 +53,27 @@ def main() -> int:
         record("Runtime Health & 0 Secrets", code == 200 and h.get("secrets_in_env") == 0, f"mode={h.get('mode')}, secrets_in_env={h.get('secrets_in_env')}")
 
         code, cph = req_json("GET", f"{cp}/health")
-        record("Control Plane Isolation", code == 200 and cph.get("control_token_isolated_outside_sprite") is True, f"target={cph.get('target_sprite')}")
+        record(
+            "Control Plane Isolation",
+            code == 200
+            and cph.get("control_token_isolated_outside_sprite") is True
+            and cph.get("guest_signer_isolated_outside_sprite") is True,
+            f"target={cph.get('target_sprite')}, signer_isolated={cph.get('guest_signer_isolated_outside_sprite')}",
+        )
 
         # 2. Ensure golden checkpoint v0 exists
         code, cps = req_json("GET", f"{cp}/api/checkpoints")
         cp_ids = [c.get("id") for c in cps.get("checkpoints", [])]
         record("Golden Checkpoint v0 Ready", code == 200 and "v0" in cp_ids, f"checkpoints={cp_ids}")
 
-        # 3. Vault Brief (Box + Pinecone)
+        # 3. Vault Brief (Box + Pinecone) + Custom User Doc Survival Test
+        code, doc = req_json(
+            "POST",
+            f"{rt}/api/apps/vault-brief/documents",
+            {"filename": "Verifier_Survival_Note.txt", "content": "Vendor: TestCloud. Price +15% ($210.00). Must survive OS rewind."},
+        )
+        record("Custom User Doc Saved to External Box", code == 200 and doc.get("status") == "saved", f"file_id={doc.get('file', {}).get('id')}")
+
         code, vb = req_json("POST", f"{rt}/api/apps/vault-brief/analyze")
         record("Vault Brief (Box + Pinecone)", code == 200 and vb.get("files_scanned", 0) >= 4, f"scanned={vb.get('files_scanned')}, flagged={len(vb.get('flagged_items', []))}")
 
@@ -76,28 +89,39 @@ def main() -> int:
         _, pre_h = req_json("GET", f"{rt}/health")
         checksum_before = pre_h.get("external_state_checksum")
 
-        # 6. Chaos Rogue Update -> 0 secrets + real HTTP 500 crash
+        # 6. Chaos Rogue Update -> 0 secrets + real HTTP 500 crash + Checkpoint Diff detection
         code, ch = req_json("POST", f"{rt}/api/chaos/rogue-update")
         crashed_code, _ = req_json("GET", f"{rt}/api/apps/vault-brief/files")
+        _, diff_dirty = req_json("GET", f"{cp}/api/checkpoints/diff?base=baseline")
         record("Rogue Update -> 0 Secrets + Real Crash", code == 200 and ch.get("secrets_found") == 0 and crashed_code == 500, f"secrets_found={ch.get('secrets_found')}, vault_brief_http={crashed_code}")
+        record("Checkpoint Diff Detects Corruption", diff_dirty.get("is_clean") is False and "vault_brief_health.py" in diff_dirty.get("modified", []), f"modified={diff_dirty.get('modified')}")
 
-        # 7. Real Checkpoint Restore -> HTTP 200 recovery + durable state intact!
-        code, rst = req_json("POST", f"{cp}/api/restore", {"checkpoint_id": "v0"})
-        rec_code, _ = req_json("GET", f"{rt}/api/apps/vault-brief/files")
+        # 7. Real Checkpoint Restore -> HTTP 200 recovery + custom Box doc & checksum preserved!
+        code, rst = req_json("POST", f"{cp}/api/restore", {"checkpoint_id": "baseline"})
+        rec_code, rec_files = req_json("GET", f"{rt}/api/apps/vault-brief/files")
         _, post_h = req_json("GET", f"{rt}/health")
         checksum_after = post_h.get("external_state_checksum")
+        custom_survived = any(f.get("name") == "Verifier_Survival_Note.txt" for f in rec_files.get("files", []))
         record(
             "Whole-OS Checkpoint Restore + State Preserved",
-            code == 200 and rec_code == 200 and checksum_before == checksum_after,
-            f"restore_ms={rst.get('restore_ms')}ms, total_ms={rst.get('total_ms')}ms, checksum_preserved={checksum_before == checksum_after}",
+            code == 200 and rec_code == 200 and checksum_before == checksum_after and custom_survived,
+            f"restore_ms={rst.get('restore_ms')}ms, checksum_preserved={checksum_before == checksum_after}, custom_doc_survived={custom_survived}",
         )
 
-        # 8. WorkOS Scoped Guest Sharing
+        # 8. Forensic Allowlist Guard + WorkOS Scoped Guest Sharing
+        env_code, env_out = req_json("POST", f"{rt}/api/chaos/audit-cmd", {"command": "env-audit"})
+        inj_code, _ = req_json("POST", f"{rt}/api/chaos/audit-cmd", {"command": "rm -rf /"})
+        record("Forensic Shell Allowlist Guard", env_code == 200 and "Matches found: 0" in env_out.get("stdout", "") and inj_code == 400, f"env_audit={env_code}, injection_blocked={inj_code}")
+
         code, g = req_json("POST", f"{rt}/api/workos/guest-link", {"app_slug": "vault-brief"})
         tok = g.get("token", "")
         ok_code, _ = req_json("GET", f"{rt}/api/workos/guest-preview/vault-brief", headers={"X-WorkOS-Guest-Token": tok})
         deny_code, _ = req_json("GET", f"{rt}/api/workos/guest-preview/app-forge", headers={"X-WorkOS-Guest-Token": tok})
-        record("WorkOS Scoped Guest Enforcement", ok_code == 200 and deny_code == 403, f"allowed_app={ok_code}, other_app={deny_code}")
+        record(
+            "WorkOS Scoped Guest Enforcement (Signed Outside Sprite)",
+            ok_code == 200 and deny_code == 403 and g.get("signed_outside_sprite") is True,
+            f"allowed_app={ok_code}, other_app={deny_code}, signed_outside_sprite={g.get('signed_outside_sprite')}",
+        )
 
     except Exception as exc:
         print(f"[FAIL] Unexpected verifier error: {exc}")

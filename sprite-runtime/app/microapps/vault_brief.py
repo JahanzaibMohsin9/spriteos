@@ -63,7 +63,14 @@ async def add_vault_document(filename: str, content: str) -> dict[str, Any]:
 async def analyze_vault_documents() -> dict[str, Any]:
     """Run deterministic Python financial/anomaly analysis over real Box files + upsert to Pinecone."""
     _assert_healthy()
-    files = await box_adapter.list_files()
+    all_files = await box_adapter.list_files()
+    # Exclude previously generated audit briefs so repeated runs are idempotent & never compound totals!
+    files = [
+        f
+        for f in all_files
+        if f.get("name") != "SpriteOS_Holiday_Audit_Brief.md"
+        and not str(f.get("name", "")).startswith("SpriteOS_Audit_")
+    ]
 
     flagged_items: list[dict[str, Any]] = []
     total_flagged = 0.0

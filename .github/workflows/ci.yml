@@ -1,0 +1,39 @@
+name: SpriteOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Run sprite-runtime pytest
+        working-directory: sprite-runtime
+        run: |
+          uv sync
+          uv run pytest -v
+      - name: Run control-plane pytest
+        working-directory: control-plane
+        run: |
+          uv sync
+          uv run pytest -v
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+      - name: Build web HUD
+        working-directory: web
+        run: |
+          npm ci
+          npm run build

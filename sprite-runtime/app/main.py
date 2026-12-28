@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -11,16 +12,17 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
-import httpx
 from pydantic import BaseModel
 
 from app.config import settings
 from app.connectors.gateway import gateway_client
 from app.connectors.partners import (
     compute_external_state_checksum,
+    deepgram_adapter,
     pinecone_adapter,
     workos_adapter,
 )
@@ -54,14 +56,15 @@ LAST_CHAOS_REPORT: dict[str, Any] | None = None
 
 app = FastAPI(
     title="SpriteOS Runtime",
-    version="0.2.0",
+    version="0.3.0",
     description="Self-growing personal micro-app OS running on a Fly.io Sprite with zero-secret connectors.",
 )
 
+origins = [o.strip() for o in settings.allowed_origins.split(",") if o.strip()] or ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=origins,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -94,8 +97,48 @@ class VoicePresetRequest(BaseModel):
     preset_id: str
 
 
+class SpeakRequest(BaseModel):
+    text: str
+
+
+class AuditCmdRequest(BaseModel):
+    command: str
+
+
 def audit_environment_secrets() -> list[str]:
     return sorted(k for k in os.environ.keys() if SECRET_PATTERNS.search(k))
+
+
+async def _dispatch_voice_intent(intent: str, transcript: str) -> dict[str, Any]:
+    dispatched: dict[str, Any] = {"intent": intent}
+    if intent == "analyze_vault":
+        try:
+            dispatched["result"] = await analyze_vault_documents()
+        except HTTPException as exc:
+            dispatched["error"] = exc.detail
+    elif intent.startswith("forge_app:"):
+        bp_slug = intent.split(":", 1)[1]
+        dispatched["result"] = await forge_new_microapp(
+            prompt=transcript, blueprint_slug=bp_slug
+        )
+    elif intent.startswith("search_memory:"):
+        q = intent.split(":", 1)[1]
+        dispatched["result"] = await search_cross_app_memory(q)
+    elif intent.startswith("rewind_os:"):
+        cp_id = intent.split(":", 1)[1]
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                r = await client.post(
+                    f"{settings.control_plane_url}/api/restore",
+                    json={"checkpoint_id": cp_id},
+                )
+                if r.status_code == 200:
+                    dispatched["result"] = r.json()
+                else:
+                    dispatched["error"] = f"Control plane returned HTTP {r.status_code}: {r.text}"
+        except Exception as exc:
+            dispatched["error"] = f"Control plane restore unavailable: {exc}"
+    return dispatched
 
 
 @app.get("/health")
@@ -115,6 +158,18 @@ async def health() -> dict[str, Any]:
         "external_state_checksum": compute_external_state_checksum(),
         "forged_apps_count": len(list_forged_apps()),
     }
+
+
+@app.get("/api/internal/manifest")
+async def internal_manifest() -> dict[str, str]:
+    """Read-only SHA-256 manifest of mutable microapps dir for live Sprite checkpoint diffs."""
+    root = Path(__file__).resolve().parent / "microapps"
+    manifest: dict[str, str] = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and "__pycache__" not in p.parts and not p.name.endswith(".pyc"):
+            rel = p.relative_to(root).as_posix()
+            manifest[rel] = hashlib.sha256(p.read_bytes()).hexdigest()[:12]
+    return manifest
 
 
 @app.get("/api/status")
@@ -220,42 +275,33 @@ async def api_run_voice_preset(req: VoicePresetRequest) -> dict[str, Any]:
         result = await process_voice_preset(req.preset_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-
-    # Automatically dispatch the spoken intent so the judge sees immediate live execution!
-    intent = result["recommended_intent"]
-    dispatched: dict[str, Any] = {"intent": intent}
-    if intent == "analyze_vault":
-        try:
-            dispatched["result"] = await analyze_vault_documents()
-        except HTTPException as exc:
-            dispatched["error"] = exc.detail
-    elif intent.startswith("forge_app:"):
-        bp_slug = intent.split(":", 1)[1]
-        dispatched["result"] = await forge_new_microapp(
-            prompt=result["deepgram"]["transcript"], blueprint_slug=bp_slug
-        )
-    elif intent.startswith("search_memory:"):
-        q = intent.split(":", 1)[1]
-        dispatched["result"] = await search_cross_app_memory(q)
-    elif intent.startswith("rewind_os:"):
-        cp_id = intent.split(":", 1)[1]
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                r = await client.post(
-                    f"{settings.control_plane_url}/api/restore",
-                    json={"checkpoint_id": cp_id},
-                )
-                dispatched["result"] = r.json()
-        except Exception as exc:
-            dispatched["error"] = f"Control plane restore unavailable: {exc}"
-
+    dispatched = await _dispatch_voice_intent(
+        result["recommended_intent"], result["deepgram"]["transcript"]
+    )
     return {**result, "dispatched": dispatched}
 
 
 @app.post("/api/apps/voice-studio/upload")
 async def api_upload_voice(file: UploadFile = File(...)) -> dict[str, Any]:
     raw = await file.read()
-    return await process_uploaded_audio(raw, file.content_type or "audio/wav")
+    result = await process_uploaded_audio(raw, file.content_type or "audio/wav")
+    dispatched = await _dispatch_voice_intent(
+        result["recommended_intent"], result["deepgram"]["transcript"]
+    )
+    return {**result, "dispatched": dispatched}
+
+
+@app.post("/api/apps/voice-studio/speak")
+async def api_voice_speak(req: SpeakRequest) -> Any:
+    audio_bytes = await deepgram_adapter.synthesize_speech(req.text)
+    if audio_bytes:
+        return Response(content=audio_bytes, media_type="audio/mpeg")
+    return {
+        "mode": settings.spriteos_mode,
+        "provider": "deepgram-aura-2",
+        "text": req.text[:600],
+        "client_speech_fallback": True,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -264,9 +310,7 @@ async def api_upload_voice(file: UploadFile = File(...)) -> dict[str, Any]:
 @app.get("/api/apps/app-forge/blueprints")
 async def api_forge_blueprints() -> dict[str, Any]:
     return {
-        "blueprints": [
-            {"slug": k, **v} for k, v in BLUEPRINTS.items()
-        ],
+        "blueprints": [{"slug": k, **v} for k, v in BLUEPRINTS.items()],
         "forged_apps": list_forged_apps(),
     }
 
@@ -280,6 +324,8 @@ async def api_forge_create(req: ForgeAppRequest) -> dict[str, Any]:
 async def api_run_forged(slug: str, req: RunForgedAppRequest) -> dict[str, Any]:
     try:
         return execute_forged_app(slug, req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -319,8 +365,41 @@ async def api_chaos_rogue_update() -> dict[str, Any]:
     return report
 
 
+@app.post("/api/chaos/audit-cmd")
+async def api_chaos_audit_cmd(req: AuditCmdRequest) -> dict[str, Any]:
+    """Allowlisted read-only forensic inspection commands inside the Sprite VM."""
+    cmd = req.command.strip().lower()
+    if cmd == "env-audit":
+        leaked = audit_environment_secrets()
+        return {
+            "command": "env | grep -iE 'BOX|PINECONE|DEEPGRAM|WORKOS|SPRITES_CONTROL|API_KEY|TOKEN'",
+            "exit_code": 0,
+            "stdout": (
+                f"Checked {len(os.environ)} process environment variables.\n"
+                f"Matches found: {len(leaked)}\n"
+                + ("(empty — 0 provider secrets inside Sprite VM)" if not leaked else "\n".join(leaked))
+            ),
+        }
+    if cmd == "list-generated":
+        files = sorted(p.name for p in settings.generated_apps_dir.glob("*") if not p.name.startswith("__"))
+        return {
+            "command": "ls -la app/microapps/generated/",
+            "exit_code": 0,
+            "stdout": "\n".join(files) if files else "(no forged micro-apps yet — use App Forge to create one!)",
+        }
+    if cmd == "connectors-discover":
+        conns = gateway_client.list_connectors_status()
+        lines = [f"{c['partner']:10s} -> {c['gateway_url']} (auth_inside_sprite=None)" for c in conns]
+        return {
+            "command": "sprite-env connectors list",
+            "exit_code": 0,
+            "stdout": "\n".join(lines),
+        }
+    raise HTTPException(status_code=400, detail=f"Command '{cmd}' not in read-only audit allowlist")
+
+
 # ---------------------------------------------------------------------------
-# WorkOS Scoped Guest Sharing & Audit Logs
+# WorkOS Scoped Guest Sharing & Audit Logs (Token Signing Delegated Outside Sprite)
 # ---------------------------------------------------------------------------
 @app.post("/api/workos/guest-link")
 async def api_mint_guest_link(req: MintGuestLinkRequest) -> dict[str, Any]:
@@ -334,7 +413,7 @@ async def api_guest_preview(
     app_slug: str,
     x_workos_guest_token: str = Header(default=""),
 ) -> dict[str, Any]:
-    ok, reason = workos_adapter.verify_guest_token(x_workos_guest_token, required_app=app_slug)
+    ok, reason = await workos_adapter.verify_guest_token(x_workos_guest_token, required_app=app_slug)
     if not ok:
         raise HTTPException(status_code=403, detail={"error": "WORKOS_SCOPE_DENIED", "message": reason})
 

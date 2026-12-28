@@ -1,15 +1,14 @@
 """Micro-App #3: App Forge (Self-Growing Personal Micro-App Builder + Universal Harness).
 
-Writes REAL Python micro-app modules directly onto the Sprite's persistent disk
-(`app/microapps/generated/<slug>.py`), auto-checkpoints via Control Plane BEFORE
-writing, dynamically imports and verifies the new app, indexes its capability in
-Pinecone, and records an immutable WorkOS Audit Log event!
+Synthesizes domain-aware, executable Python micro-apps directly onto the Sprite's
+persistent disk (`app/microapps/generated/<slug>.py`), auto-checkpoints BEFORE
+writing via Control Plane, dynamically imports & smoke-tests the module, indexes
+its capability in Pinecone, and records a WorkOS Audit Log event!
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,32 +22,35 @@ from app.connectors.partners import pinecone_adapter, workos_adapter
 BLUEPRINTS: dict[str, dict[str, Any]] = {
     "habit-streak-board": {
         "name": "Habit Streak Board",
+        "archetype": "tracker",
         "icon": "flame",
         "description": "Personal daily focus & coding streak tracker running natively on your Sprite.",
         "default_items": [
-            {"label": "Deep Work (90 min)", "streak": 12, "done_today": True},
-            {"label": "Ship 1 Sprite Experiment", "streak": 4, "done_today": True},
-            {"label": "Inbox Zero Before 6 PM", "streak": 7, "done_today": False},
+            {"label": "Deep Work (90 min)", "value": 12, "unit": "days", "status": "done"},
+            {"label": "Ship 1 Sprite Experiment", "value": 4, "unit": "days", "status": "done"},
+            {"label": "Inbox Zero Before 6 PM", "value": 7, "unit": "days", "status": "pending"},
         ],
     },
     "holiday-budget-guard": {
         "name": "Holiday Budget Guard",
+        "archetype": "ledger",
         "icon": "wallet",
-        "description": "Tracks holiday gift spend against your $500 cap using real Box receipt totals.",
+        "description": "Tracks holiday gift spend against your $500 cap with live running totals & over-cap alerts.",
         "default_items": [
-            {"label": "Alpaca Throw (Nordic Craft)", "amount": 148.0, "status": "verified"},
-            {"label": "Espresso Grinder Pro", "amount": 215.0, "status": "over-100"},
-            {"label": "Cedar Gift Box", "amount": 32.0, "status": "verified"},
+            {"label": "Alpaca Throw (Nordic Craft)", "value": 148.0, "unit": "USD", "status": "verified"},
+            {"label": "Espresso Grinder Pro", "value": 215.0, "unit": "USD", "status": "over-100"},
+            {"label": "Cedar Gift Box", "value": 32.0, "unit": "USD", "status": "verified"},
         ],
     },
     "price-drop-watcher": {
         "name": "Price Drop Watcher",
+        "archetype": "radar",
         "icon": "trending-down",
-        "description": "Watches target wishlist items and alerts when discounts cross 20%.",
+        "description": "Watches target wishlist items and highlights deals ready to buy.",
         "default_items": [
-            {"label": "Apple AirPods Pro 3", "current_usd": 219.0, "target_usd": 199.0},
-            {"label": "M5Stack StopWatch Kit", "current_usd": 49.0, "target_usd": 55.0},
-            {"label": "Mechanical Split Keyboard", "current_usd": 189.0, "target_usd": 175.0},
+            {"label": "Apple AirPods Pro 3", "value": 219.0, "unit": "USD", "status": "watching"},
+            {"label": "M5Stack StopWatch Kit", "value": 49.0, "unit": "USD", "status": "buy-now"},
+            {"label": "Mechanical Split Keyboard", "value": 189.0, "unit": "USD", "status": "watching"},
         ],
     },
 }
@@ -59,16 +61,34 @@ def _slugify(raw: str) -> str:
     return slug[:36] or "personal-tool"
 
 
-def _render_microapp_source(slug: str, name: str, description: str, prompt: str, items: list[dict[str, Any]]) -> str:
+def _detect_archetype(prompt: str) -> str:
+    low = prompt.lower()
+    if any(w in low for w in ("budget", "expense", "bill", "split", "spend", "cost", "money", "tax")):
+        return "ledger"
+    if any(w in low for w in ("price", "watch", "renew", "subscription", "radar", "deadline", "alert")):
+        return "radar"
+    return "tracker"
+
+
+def _render_microapp_source(
+    slug: str,
+    name: str,
+    description: str,
+    prompt: str,
+    archetype: str,
+    items: list[dict[str, Any]],
+) -> str:
     items_py = repr(items)
-    return f'''"""Auto-forged SpriteOS Micro-App: {name}"""
+    return f'''"""Auto-forged SpriteOS Micro-App: {name} (archetype={archetype})"""
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 APP_META = {{
     "slug": {slug!r},
     "name": {name!r},
+    "archetype": {archetype!r},
     "description": {description!r},
     "prompt": {prompt!r},
     "created_at": {datetime.now(timezone.utc).isoformat()!r},
@@ -85,6 +105,32 @@ def _load_items() -> list:
     return list(_DEFAULT_ITEMS)
 
 
+def _compute_metrics(items: list) -> dict:
+    nums = [float(i.get("value", 0) or 0) for i in items if isinstance(i.get("value"), (int, float))]
+    total = round(sum(nums), 2)
+    if APP_META["archetype"] == "ledger":
+        cap = 500.0
+        return {{
+            "summary_label": f"Total Spend: ${{total:,.2f}} / ${{cap:,.0f}} cap",
+            "total_value": total,
+            "over_cap": total > cap,
+            "remaining_usd": round(cap - total, 2),
+        }}
+    if APP_META["archetype"] == "radar":
+        alerts = sum(1 for i in items if str(i.get("status", "")).lower() in ("buy-now", "alert", "urgent"))
+        return {{
+            "summary_label": f"Tracking {{len(items)}} targets · {{alerts}} actionable alerts",
+            "total_value": total,
+            "alerts": alerts,
+        }}
+    done = sum(1 for i in items if str(i.get("status", "")).lower() in ("done", "completed", "added-live"))
+    return {{
+        "summary_label": f"{{done}}/{{len(items)}} active · Combined streak: {{int(total)}}",
+        "total_value": total,
+        "completed": done,
+    }}
+
+
 STATE_ITEMS = _load_items()
 
 
@@ -93,11 +139,21 @@ def run_action(payload: dict | None = None) -> dict:
     items = _load_items()
     new_label = str(payload.get("add_item", "")).strip()
     if new_label:
-        items.append({{"label": new_label, "status": "added-live", "streak": 1}})
+        amt_match = re.search(r"\\$([0-9,]+(?:\\.[0-9]{{1,2}})?)|\\b([0-9,]+(?:\\.[0-9]{{1,2}})?)\\s*USD\\b", new_label, re.IGNORECASE)
+        if amt_match and APP_META["archetype"] in ("ledger", "radar"):
+            raw_num = (amt_match.group(1) or amt_match.group(2) or "0").replace(",", "")
+            val = float(raw_num)
+            unit = "USD"
+        else:
+            val = 1
+            unit = "streak"
+        status = "over-100" if (unit == "USD" and val > 100) else "added-live"
+        items.append({{"label": new_label, "value": val, "unit": unit, "status": status}})
         _STATE_FILE.write_text(json.dumps(items, indent=2), encoding="utf-8")
     return {{
         "meta": APP_META,
         "items": items,
+        "metrics": _compute_metrics(items),
         "count": len(items),
         "executed_at": datetime.now(timezone.utc).isoformat(),
     }}
@@ -122,12 +178,14 @@ def list_forged_apps() -> list[dict[str, Any]]:
             continue
         try:
             mod = _load_generated_module(py_file)
+            snapshot = mod.run_action()
             apps.append(
                 {
                     **mod.APP_META,
                     "file_path": f"app/microapps/generated/{py_file.name}",
                     "status": "healthy",
-                    "items": mod.STATE_ITEMS,
+                    "items": snapshot["items"],
+                    "metrics": snapshot.get("metrics", {}),
                     "source_code": py_file.read_text(encoding="utf-8"),
                 }
             )
@@ -149,6 +207,7 @@ async def forge_new_microapp(prompt: str, blueprint_slug: str | None = None) -> 
     if bp:
         slug = blueprint_slug or _slugify(bp["name"])
         name = bp["name"]
+        archetype = bp["archetype"]
         description = bp["description"]
         items = bp["default_items"]
     else:
@@ -156,11 +215,23 @@ async def forge_new_microapp(prompt: str, blueprint_slug: str | None = None) -> 
         short_name = " ".join(clean_title.split()[:4]).title() or "Custom Personal Tool"
         slug = _slugify(short_name)
         name = short_name
-        description = f"Bespoke personal micro-app forged on Sprite: {clean_title}"
-        items = [
-            {"label": f"Primary task for {short_name}", "status": "active", "streak": 1},
-            {"label": "Connected to Pinecone personal memory", "status": "ready", "streak": 1},
-        ]
+        archetype = _detect_archetype(clean_title)
+        description = f"Bespoke personal {archetype} forged on Sprite: {clean_title}"
+        if archetype == "ledger":
+            items = [
+                {"label": "CloudPeak Q4 Renewal", "value": 124.5, "unit": "USD", "status": "over-100"},
+                {"label": "Flight Delay Meal Reimbursement", "value": 186.4, "unit": "USD", "status": "verified"},
+            ]
+        elif archetype == "radar":
+            items = [
+                {"label": "CloudPeak Storage Auto-Renew (Jan 15)", "value": 124.5, "unit": "USD", "status": "urgent"},
+                {"label": "Apartment Lease Cap Notice (Jan 10)", "value": 2320.0, "unit": "USD", "status": "alert"},
+            ]
+        else:
+            items = [
+                {"label": f"Primary workflow for {short_name}", "value": 1, "unit": "days", "status": "done"},
+                {"label": "Synced with Pinecone personal memory", "value": 1, "unit": "days", "status": "done"},
+            ]
 
     # 1. Request pre-mutation safety checkpoint from Control Plane (outside Sprite)
     checkpoint_info: dict[str, Any] = {"skipped": True}
@@ -178,7 +249,7 @@ async def forge_new_microapp(prompt: str, blueprint_slug: str | None = None) -> 
     # 2. Write REAL executable Python module onto Sprite persistent disk
     settings.generated_apps_dir.mkdir(parents=True, exist_ok=True)
     target_file = settings.generated_apps_dir / f"{slug}.py"
-    source = _render_microapp_source(slug, name, description, prompt, items)
+    source = _render_microapp_source(slug, name, description, prompt, archetype, items)
     target_file.write_text(source, encoding="utf-8")
 
     # 3. Dynamically import and execute self-healthcheck
@@ -188,21 +259,26 @@ async def forge_new_microapp(prompt: str, blueprint_slug: str | None = None) -> 
     # 4. Index new micro-app into shared Pinecone memory + WorkOS audit log
     memory = await pinecone_adapter.upsert(
         record_id=f"mem_forge_{slug}",
-        text=f"Forged personal micro-app '{name}' ({slug}): {description}",
+        text=f"Forged personal {archetype} micro-app '{name}' ({slug}): {description}",
         source_app="app-forge",
-        metadata={"slug": slug, "file": target_file.name},
+        metadata={"slug": slug, "archetype": archetype, "file": target_file.name},
     )
     audit = await workos_adapter.record_audit_event(
         action="spriteos.app_forge.deployed",
         actor="agent@spriteos",
         target=f"microapp:{slug}",
-        metadata={"name": name, "checkpoint": checkpoint_info.get("checkpoint", {}).get("id")},
+        metadata={
+            "name": name,
+            "archetype": archetype,
+            "checkpoint": checkpoint_info.get("checkpoint", {}).get("id"),
+        },
     )
 
     return {
         "status": "deployed",
         "slug": slug,
         "name": name,
+        "archetype": archetype,
         "file_path": f"app/microapps/generated/{target_file.name}",
         "mount_endpoint": f"/api/apps/generated/{slug}/run",
         "pre_mutation_checkpoint": checkpoint_info,
@@ -212,8 +288,16 @@ async def forge_new_microapp(prompt: str, blueprint_slug: str | None = None) -> 
     }
 
 
+VALID_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+
+
 def execute_forged_app(slug: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    target_file = settings.generated_apps_dir / f"{slug}.py"
+    if not VALID_SLUG_RE.fullmatch(slug):
+        raise ValueError(f"Invalid micro-app slug: '{slug}'")
+    base_dir = settings.generated_apps_dir.resolve()
+    target_file = (base_dir / f"{slug}.py").resolve()
+    if not target_file.is_relative_to(base_dir):
+        raise ValueError("Path traversal blocked")
     if not target_file.exists():
         raise FileNotFoundError(f"Forged micro-app '{slug}' not found on Sprite disk")
     mod = _load_generated_module(target_file)

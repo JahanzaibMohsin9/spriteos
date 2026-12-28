@@ -2,16 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   AudioWaveform,
   Box,
+  Camera,
   CheckCircle2,
   Code2,
   Cpu,
+  FileDiff,
   FilePlus2,
   FileSearch,
   Hammer,
   History,
   Lock,
+  Mic,
+  MicOff,
   Play,
   Plus,
   RotateCcw,
@@ -32,6 +37,7 @@ type TabId = 'vault-brief' | 'voice-studio' | 'app-forge' | 'gateway' | string
 interface MicroAppSummary {
   slug: string
   name: string
+  archetype?: string
   status: 'healthy' | 'crashed'
   error?: string | null
   partners?: string[]
@@ -39,6 +45,11 @@ interface MicroAppSummary {
   description?: string
   file_path?: string
   source_code?: string
+  metrics?: {
+    summary_label?: string
+    over_cap?: boolean
+    total_value?: number
+  }
   items?: Array<Record<string, unknown>>
 }
 
@@ -90,12 +101,22 @@ interface CheckpointItem {
   comment: string
   created_at: string
   duration_ms?: number
+  file_count?: number
+}
+
+interface CheckpointDiff {
+  base: string
+  added: string[]
+  modified: string[]
+  removed: string[]
+  is_clean: boolean
 }
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('vault-brief')
   const [status, setStatus] = useState<StatusPayload | null>(null)
   const [checkpoints, setCheckpoints] = useState<CheckpointItem[]>([])
+  const [cpDiff, setCpDiff] = useState<CheckpointDiff | null>(null)
   const [vaultFiles, setVaultFiles] = useState<Array<Record<string, string>>>([])
   const [vaultCrash, setVaultCrash] = useState<string | null>(null)
   const [vaultAnalysis, setVaultAnalysis] = useState<Record<string, unknown> | null>(null)
@@ -108,6 +129,9 @@ export default function App() {
 
   const [voicePresets, setVoicePresets] = useState<Array<Record<string, unknown>>>([])
   const [voiceResult, setVoiceResult] = useState<Record<string, unknown> | null>(null)
+  const [isRecording, setIsRecording] = useState(false)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const audioChunksRef = useRef<Blob[]>([])
   const audioInputRef = useRef<HTMLInputElement | null>(null)
 
   const [blueprints, setBlueprints] = useState<Array<Record<string, unknown>>>([])
@@ -117,6 +141,7 @@ export default function App() {
   const [showForgedSource, setShowForgedSource] = useState(false)
 
   const [chaosReport, setChaosReport] = useState<ChaosReport | null>(null)
+  const [shellAuditOut, setShellAuditOut] = useState<{ command: string; stdout: string } | null>(null)
   const [restoreBanner, setRestoreBanner] = useState<{
     checkpoint_id: string
     restore_ms: number
@@ -133,7 +158,6 @@ export default function App() {
   } | null>(null)
   const [auditLogs, setAuditLogs] = useState<Array<Record<string, unknown>>>([])
 
-  // 30-second Judge Tour tracker
   const [tourDone, setTourDone] = useState({
     boxAudit: false,
     rogueAttack: false,
@@ -146,9 +170,10 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [st, cp, vp, bp, logs] = await Promise.all([
+      const [st, cp, diff, vp, bp, logs] = await Promise.all([
         apiFetch<StatusPayload>(`${RUNTIME_URL}/api/status`),
         apiFetch<{ checkpoints: CheckpointItem[] }>(`${CONTROL_PLANE_URL}/api/checkpoints`),
+        apiFetch<CheckpointDiff>(`${CONTROL_PLANE_URL}/api/checkpoints/diff?base=baseline`),
         apiFetch<{ presets: Array<Record<string, unknown>> }>(`${RUNTIME_URL}/api/apps/voice-studio/presets`),
         apiFetch<{ blueprints: Array<Record<string, unknown>> }>(`${RUNTIME_URL}/api/apps/app-forge/blueprints`),
         apiFetch<{ events: Array<Record<string, unknown>> }>(`${RUNTIME_URL}/api/workos/audit-logs`),
@@ -158,6 +183,9 @@ export default function App() {
         setChaosReport(st.data.last_chaos_report)
       }
       setCheckpoints(cp.data.checkpoints || [])
+      if (diff.status === 200) {
+        setCpDiff(diff.data)
+      }
       setVoicePresets(vp.data.presets || [])
       setBlueprints(bp.data.blueprints || [])
       setAuditLogs(logs.data.events || [])
@@ -188,19 +216,44 @@ export default function App() {
     setBusy('chaos')
     setRestoreBanner(null)
     try {
-      const res = await apiFetch<ChaosReport>(`${RUNTIME_URL}/api/chaos/rogue-update`, {
+      const res = await apiFetch<ChaosReport & { detail?: string }>(`${RUNTIME_URL}/api/chaos/rogue-update`, {
         method: 'POST',
       })
+      if (!res.ok) {
+        setErrorBanner(`Rogue update probe failed (HTTP ${res.status}): ${String(res.data.detail || '')}`)
+        return
+      }
       setChaosReport(res.data)
       setTourDone((t) => ({ ...t, rogueAttack: true }))
       setActiveTab('vault-brief')
       await refreshAll()
+    } catch (err) {
+      setErrorBanner(`Rogue update error: ${String(err)}`)
     } finally {
       setBusy(null)
     }
   }
 
-  async function handleRewindOS(checkpointId = 'v0') {
+  async function handleManualSnapshot() {
+    setBusy('snapshot')
+    try {
+      const res = await apiFetch<{ detail?: string }>(`${CONTROL_PLANE_URL}/api/checkpoints`, {
+        method: 'POST',
+        body: JSON.stringify({ comment: `Manual OS snapshot (${forgedApps.length} forged apps)` }),
+      })
+      if (!res.ok) {
+        setErrorBanner(`Snapshot failed (HTTP ${res.status}): ${String(res.data.detail || '')}`)
+        return
+      }
+      await refreshAll()
+    } catch (err) {
+      setErrorBanner(`Snapshot error: ${String(err)}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function handleRewindOS(checkpointId = 'baseline') {
     setBusy('rewind')
     const checksumBefore = status?.external_state_checksum
     try {
@@ -208,11 +261,16 @@ export default function App() {
         checkpoint_id: string
         restore_ms: number
         total_ms: number
+        detail?: string
         runtime_health?: { external_state_checksum?: string }
       }>(`${CONTROL_PLANE_URL}/api/restore`, {
         method: 'POST',
         body: JSON.stringify({ checkpoint_id: checkpointId }),
       })
+      if (!res.ok) {
+        setErrorBanner(`Checkpoint restore failed (HTTP ${res.status}): ${String(res.data.detail || '')}`)
+        return
+      }
       const afterChecksum = res.data.runtime_health?.external_state_checksum
       setRestoreBanner({
         checkpoint_id: res.data.checkpoint_id,
@@ -222,7 +280,12 @@ export default function App() {
       })
       setChaosReport(null)
       setTourDone((t) => ({ ...t, osRewind: true }))
+      if (activeForgedApp) {
+        setActiveTab('vault-brief')
+      }
       await refreshAll()
+    } catch (err) {
+      setErrorBanner(`Restore error: ${String(err)}`)
     } finally {
       setBusy(null)
     }
@@ -241,6 +304,31 @@ export default function App() {
       await refreshAll()
     } finally {
       setBusy(null)
+    }
+  }
+
+  async function handleSpeakText(text: string) {
+    try {
+      const res = await fetch(`${RUNTIME_URL}/api/apps/voice-studio/speak`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      })
+      const ctype = res.headers.get('content-type') || ''
+      if (ctype.includes('audio/')) {
+        const blob = await res.blob()
+        const url = URL.createObjectURL(blob)
+        const audio = new Audio(url)
+        audio.onended = () => URL.revokeObjectURL(url)
+        audio.onerror = () => URL.revokeObjectURL(url)
+        void audio.play()
+      } else if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel()
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(text.slice(0, 260)))
+      }
+      await refreshAll()
+    } catch {
+      // Ignore audio autoplay blocks cleanly
     }
   }
 
@@ -287,22 +375,31 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({ preset_id: presetId }),
       })
+      if (!res.ok) {
+        setErrorBanner(`Voice command failed (HTTP ${res.status})`)
+        return
+      }
       setVoiceResult(res.data)
-      if (presetId === 'chip_undo_os') {
+      const dispatched = (res.data.dispatched || {}) as { error?: unknown }
+      if (presetId === 'chip_undo_os' && !dispatched.error) {
         setChaosReport(null)
         setTourDone((t) => ({ ...t, osRewind: true }))
+      } else if (dispatched.error) {
+        setErrorBanner(`Voice dispatch notice: ${String(dispatched.error)}`)
       }
       await refreshAll()
+    } catch (err) {
+      setErrorBanner(`Voice studio error: ${String(err)}`)
     } finally {
       setBusy(null)
     }
   }
 
-  async function handleAudioUpload(file: File) {
+  async function handleAudioUpload(file: File | Blob, filename = 'recording.webm') {
     setBusy('voice-upload')
     try {
       const form = new FormData()
-      form.append('file', file)
+      form.append('file', file, filename)
       const res = await fetch(`${RUNTIME_URL}/api/apps/voice-studio/upload`, {
         method: 'POST',
         body: form,
@@ -312,6 +409,32 @@ export default function App() {
       await refreshAll()
     } finally {
       setBusy(null)
+    }
+  }
+
+  async function handleToggleLiveMic() {
+    if (isRecording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop()
+      setIsRecording(false)
+      return
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const recorder = new MediaRecorder(stream)
+      audioChunksRef.current = []
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data)
+      }
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' })
+        void handleAudioUpload(blob, 'live_mic.webm')
+      }
+      mediaRecorderRef.current = recorder
+      recorder.start()
+      setIsRecording(true)
+    } catch (err) {
+      setErrorBanner(`Microphone permission unavailable (use the 4 zero-mic WAV chips instead): ${String(err)}`)
     }
   }
 
@@ -327,11 +450,17 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({ prompt, blueprint_slug: blueprintSlug || null }),
       })
+      if (!res.ok) {
+        setErrorBanner(`App Forge failed (HTTP ${res.status}): ${String(res.data.detail || '')}`)
+        return
+      }
       setForgeResult(res.data)
       await refreshAll()
       if (typeof res.data.slug === 'string') {
         setActiveTab(res.data.slug)
       }
+    } catch (err) {
+      setErrorBanner(`App Forge error: ${String(err)}`)
     } finally {
       setBusy(null)
     }
@@ -347,6 +476,21 @@ export default function App() {
       })
       setNewItemText('')
       await refreshAll()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function handleRunShellAudit(cmd: string) {
+    setBusy(`audit:${cmd}`)
+    try {
+      const res = await apiFetch<{ command: string; stdout: string }>(`${RUNTIME_URL}/api/chaos/audit-cmd`, {
+        method: 'POST',
+        body: JSON.stringify({ command: cmd }),
+      })
+      if (res.status === 200) {
+        setShellAuditOut(res.data)
+      }
     } finally {
       setBusy(null)
     }
@@ -438,7 +582,7 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => handleRewindOS('v0')}
+              onClick={() => handleRewindOS('baseline')}
               disabled={busy !== null}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
                 vaultBriefCrashed
@@ -471,14 +615,17 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2">
             <TourPill step="1" label="Audit / Add Box Doc" done={tourDone.boxAudit} onClick={() => setActiveTab('vault-brief')} />
             <TourPill step="2" label="Run Rogue Update (0 Secrets)" done={tourDone.rogueAttack} onClick={handleRunRogueUpdate} />
-            <TourPill step="3" label="Rewind OS (~300ms)" done={tourDone.osRewind} onClick={() => handleRewindOS('v0')} />
+            <TourPill step="3" label="Rewind OS (~300ms)" done={tourDone.osRewind} onClick={() => handleRewindOS('baseline')} />
             <TourPill step="4" label="WorkOS 200/403 Proof" done={tourDone.workosVerify} onClick={handleOpenWorkosShare} />
           </div>
         </div>
 
         {errorBanner && (
-          <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-sm">
-            {errorBanner}
+          <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-sm flex items-center justify-between gap-2">
+            <span>{errorBanner}</span>
+            <button onClick={() => setErrorBanner(null)} className="text-xs underline cursor-pointer shrink-0">
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -574,7 +721,7 @@ export default function App() {
                     }}
                     icon={<Sparkles className="w-4 h-4 text-emerald-400" />}
                     title={app.name}
-                    subtitle={app.slug}
+                    subtitle={app.archetype || app.slug}
                     badge="LIVE"
                     badgeTone="ok"
                   />
@@ -595,15 +742,43 @@ export default function App() {
             </div>
           </div>
 
-          {/* CHECKPOINT TIMELINE MINI-CARD */}
+          {/* CHECKPOINT TIMELINE + LIVE FILESYSTEM DIFF CARD */}
           <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
                 <History className="w-4 h-4 text-amber-400" />
                 <span>Sprite Checkpoints</span>
               </div>
-              <span className="text-[10px] font-mono text-slate-400">CoW ~300ms</span>
+              <button
+                onClick={handleManualSnapshot}
+                disabled={busy !== null}
+                className="flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-amber-200 cursor-pointer"
+              >
+                <Camera className="w-3 h-3" />
+                + Snapshot
+              </button>
             </div>
+
+            {cpDiff && (
+              <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-[11px] font-mono space-y-1">
+                <div className="flex items-center justify-between text-slate-400">
+                  <span className="flex items-center gap-1">
+                    <FileDiff className="w-3 h-3 text-sky-400" />
+                    Diff vs {cpDiff.base}
+                  </span>
+                  <span className={cpDiff.is_clean ? 'text-emerald-400' : 'text-amber-300'}>
+                    {cpDiff.is_clean ? 'CLEAN' : `${cpDiff.added.length}+ ${cpDiff.modified.length}M`}
+                  </span>
+                </div>
+                {cpDiff.added.slice(0, 2).map((f) => (
+                  <p key={f} className="text-emerald-400 truncate">+ {f}</p>
+                ))}
+                {cpDiff.modified.slice(0, 2).map((f) => (
+                  <p key={f} className="text-rose-400 truncate">M {f}</p>
+                ))}
+              </div>
+            )}
+
             <div className="space-y-2">
               {checkpoints.slice(-4).reverse().map((cp) => (
                 <div
@@ -665,11 +840,11 @@ export default function App() {
                     Zero API keys were stolen (all credentials stayed in Fly.io Sprites Gateway), and your Box files + Pinecone memories remain 100% intact outside the Sprite disk.
                   </p>
                   <button
-                    onClick={() => handleRewindOS('v0')}
+                    onClick={() => handleRewindOS('baseline')}
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm cursor-pointer shadow-lg shadow-amber-400/20"
                   >
                     <RotateCcw className="w-4 h-4" />
-                    Rewind Whole Linux OS to Checkpoint v0 (~300ms)
+                    Rewind Whole Linux OS to Baseline (~300ms)
                   </button>
                 </div>
               ) : (
@@ -722,9 +897,18 @@ export default function App() {
 
                   {vaultAnalysis && (
                     <div className="p-4 rounded-xl bg-emerald-950/30 border border-emerald-500/30 space-y-2">
-                      <p className="text-xs font-mono uppercase text-emerald-400">
-                        Saved Clean Report to Box · Indexed in Pinecone · Audited in WorkOS
-                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-mono uppercase text-emerald-400">
+                          Saved Clean Report to Box · Indexed in Pinecone · Audited in WorkOS
+                        </p>
+                        <button
+                          onClick={() => handleSpeakText(String(vaultAnalysis.report_markdown || ''))}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 text-[11px] font-mono cursor-pointer"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                          Speak Brief (Deepgram Aura)
+                        </button>
+                      </div>
                       <pre className="text-xs text-slate-200 whitespace-pre-wrap font-mono">
                         {String(vaultAnalysis.report_markdown || '')}
                       </pre>
@@ -741,6 +925,7 @@ export default function App() {
                       <input
                         value={memoryQuery}
                         onChange={(e) => setMemoryQuery(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' && busy === null) void handleSearchMemory() }}
                         className="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-sm text-white focus:outline-none focus:border-violet-400"
                         placeholder="Ask across Box docs, Voice notes, and forged apps..."
                       />
@@ -785,13 +970,25 @@ export default function App() {
                 <div>
                   <h2 className="text-xl font-bold text-white flex items-center gap-2">
                     <AudioWaveform className="w-5 h-5 text-sky-400" />
-                    Voice Studio — Deepgram Nova-3 + Native Sprite Audio
+                    Voice Studio — Deepgram Nova-3 + Aura-2 + Native Sprite Audio
                   </h2>
                   <p className="text-sm text-slate-400">
-                    Click any real `.wav` voice chip (zero microphone needed!), trigger voice-driven 300ms OS Undo, or upload your own audio clip.
+                    Click any real `.wav` voice chip (zero mic required!), trigger voice-driven 300ms OS Undo, record live via mic, or upload audio.
                   </p>
                 </div>
-                <div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleToggleLiveMic}
+                    disabled={busy !== null && !isRecording}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                      isRecording
+                        ? 'bg-rose-500/25 border-rose-400 text-rose-200 animate-pulse'
+                        : 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/40 text-sky-200'
+                    }`}
+                  >
+                    {isRecording ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                    {isRecording ? 'Stop & Transcribe' : 'Record Mic'}
+                  </button>
                   <input
                     ref={audioInputRef}
                     type="file"
@@ -799,7 +996,7 @@ export default function App() {
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0]
-                      if (f) void handleAudioUpload(f)
+                      if (f) void handleAudioUpload(f, f.name)
                     }}
                   />
                   <button
@@ -808,7 +1005,7 @@ export default function App() {
                     className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-slate-100 cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    {busy === 'voice-upload' ? 'Processing Audio...' : 'Upload Audio Clip'}
+                    {busy === 'voice-upload' ? 'Processing...' : 'Upload Audio'}
                   </button>
                 </div>
               </div>
@@ -868,13 +1065,26 @@ export default function App() {
               </div>
 
               {voiceResult && (
-                <div className="p-4 rounded-xl bg-sky-950/30 border border-sky-500/30 space-y-2">
-                  <p className="text-xs font-mono text-sky-300 uppercase">
-                    Deepgram Transcript · Indexed in Pinecone · Auto-Dispatched
+                <div className="p-4 rounded-xl bg-sky-950/30 border border-sky-500/30 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-mono text-sky-300 uppercase">
+                      Deepgram Nova-3 Transcript · Indexed in Pinecone · Auto-Dispatched
+                    </p>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                      conf {String(((voiceResult.deepgram as Record<string, unknown> | undefined)?.confidence) ?? 0.99)}
+                    </span>
+                  </div>
+                  <p className="text-sm text-white font-medium italic">
+                    "{String(((voiceResult.deepgram as Record<string, unknown> | undefined)?.transcript) ?? '')}"
                   </p>
-                  <pre className="text-xs font-mono text-slate-200 overflow-x-auto max-h-64 whitespace-pre-wrap">
-                    {JSON.stringify(voiceResult, null, 2)}
-                  </pre>
+                  <details className="text-xs">
+                    <summary className="cursor-pointer font-mono text-sky-300 hover:text-sky-200">
+                      Inspect Dispatched Action &amp; Raw Gateway Payload
+                    </summary>
+                    <pre className="mt-2 p-3 rounded-lg bg-slate-950/80 border border-slate-800 text-[11px] font-mono text-slate-200 overflow-x-auto max-h-56 whitespace-pre-wrap">
+                      {JSON.stringify(voiceResult, null, 2)}
+                    </pre>
+                  </details>
                 </div>
               )}
             </div>
@@ -889,7 +1099,7 @@ export default function App() {
                   App Forge — Grow Your Personal Sprite OS on Demand
                 </h2>
                 <p className="text-sm text-slate-400">
-                  Auto-checkpoints your Sprite first, writes a real Python micro-app onto persistent disk, mounts it live in your Dock, indexes it in Pinecone, and logs it in WorkOS.
+                  Auto-checkpoints your Sprite first, synthesizes a real domain-aware Python micro-app onto persistent disk (Tracker, Budget Ledger, or Renewal Radar), mounts it live in your Dock, indexes it in Pinecone, and logs it in WorkOS.
                 </p>
               </div>
 
@@ -898,7 +1108,7 @@ export default function App() {
                   value={customPrompt}
                   onChange={(e) => setCustomPrompt(e.target.value)}
                   className="flex-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-emerald-400"
-                  placeholder="Describe any personal micro-app to forge on your Sprite..."
+                  placeholder="Describe any personal tracker, budget ledger, or renewal radar..."
                 />
                 <button
                   onClick={() => handleForgeApp(customPrompt)}
@@ -916,7 +1126,10 @@ export default function App() {
                   return (
                     <div key={slug} className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col justify-between gap-3">
                       <div>
-                        <h3 className="font-semibold text-sm text-white">{String(bp.name)}</h3>
+                        <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-800 text-violet-300">
+                          {String(bp.archetype || 'tool')}
+                        </span>
+                        <h3 className="font-semibold text-sm text-white mt-1.5">{String(bp.name)}</h3>
                         <p className="text-xs text-slate-400 mt-1">{String(bp.description)}</p>
                       </div>
                       <button
@@ -964,6 +1177,19 @@ export default function App() {
                 </button>
               </div>
 
+              {activeForgedApp.metrics?.summary_label && (
+                <div
+                  className={`p-3.5 rounded-xl border font-mono text-xs flex items-center justify-between ${
+                    activeForgedApp.metrics.over_cap
+                      ? 'bg-rose-950/40 border-rose-500/40 text-rose-200'
+                      : 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
+                  }`}
+                >
+                  <span>LIVE PYTHON METRIC: {activeForgedApp.metrics.summary_label}</span>
+                  <span className="uppercase">{activeForgedApp.archetype}</span>
+                </div>
+              )}
+
               {showForgedSource && activeForgedApp.source_code && (
                 <pre className="p-4 rounded-xl bg-slate-950 border border-emerald-500/30 text-xs font-mono text-emerald-200 overflow-x-auto max-h-64">
                   {activeForgedApp.source_code}
@@ -974,12 +1200,18 @@ export default function App() {
                 <input
                   value={newItemText}
                   onChange={(e) => setNewItemText(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && busy === null) void handleRunForgedItem(activeForgedApp.slug) }}
                   className="flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white"
-                  placeholder="Add a live item to this forged Sprite micro-app..."
+                  placeholder={
+                    activeForgedApp.archetype === 'ledger'
+                      ? 'Add expense e.g. "Smart Mug $125" (auto-updates live total!)'
+                      : 'Add a live item to this forged Sprite micro-app...'
+                  }
                 />
                 <button
                   onClick={() => handleRunForgedItem(activeForgedApp.slug)}
-                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-sm cursor-pointer"
+                  disabled={busy !== null}
+                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-sm cursor-pointer disabled:opacity-50"
                 >
                   Execute Live
                 </button>
@@ -987,28 +1219,93 @@ export default function App() {
 
               <div className="space-y-2">
                 {(activeForgedApp.items || []).map((item, idx) => (
-                  <div key={idx} className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between">
+                  <div key={idx} className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-3">
                     <span className="text-sm text-slate-100">{String(item.label || JSON.stringify(item))}</span>
-                    <span className="text-xs font-mono text-emerald-400">
-                      {item.streak !== undefined ? `streak ${String(item.streak)}` : String(item.status || 'live')}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {item.value !== undefined && (
+                        <span className="text-xs font-mono text-sky-300">
+                          {item.unit === 'USD' ? `$${String(item.value)}` : `${String(item.value)} ${String(item.unit || '')}`}
+                        </span>
+                      )}
+                      <span className="text-xs font-mono text-emerald-400">
+                        {String(item.status || 'live')}
+                      </span>
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          {/* TAB 4: ZERO-SECRET GATEWAY TELEMETRY & AUDIT */}
+          {/* TAB 4: ZERO-SECRET GATEWAY TELEMETRY, TRUST DIAGRAM & FORENSIC SHELL */}
           {activeTab === 'gateway' && (
             <div className="space-y-5">
               <div>
                 <h2 className="text-xl font-bold text-white flex items-center gap-2">
                   <Activity className="w-5 h-5 text-emerald-400" />
-                  Zero-Secret Sprites Connectors Gateway Telemetry
+                  Zero-Secret Trust Boundary &amp; Gateway Telemetry
                 </h2>
                 <p className="text-sm text-slate-400">
-                  Every outbound call to Box, Pinecone, Deepgram, and WorkOS sends <code className="text-emerald-300">Authorization: null</code> from inside the Sprite. Credentials are injected outside the VM by Fly.io.
+                  Every outbound call sends <code className="text-emerald-300">Authorization: null</code> from inside the Sprite. Credentials and checkpoint tokens live strictly outside the VM.
                 </p>
+              </div>
+
+              {/* VISUAL TRUST BOUNDARY DIAGRAM */}
+              <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 grid grid-cols-1 md:grid-cols-3 gap-3 items-center text-xs">
+                <div className="p-3 rounded-lg bg-rose-950/30 border border-rose-500/30 space-y-1">
+                  <p className="font-mono font-bold text-rose-300">UNTRUSTED / MUTABLE VM</p>
+                  <p className="text-slate-300">Fly.io Sprite (`:8080`)</p>
+                  <p className="font-mono text-[11px] text-emerald-300">0 API keys in env/disk</p>
+                  <p className="text-[11px] text-slate-400">Rewinds whole OS in ~300ms</p>
+                </div>
+                <div className="flex flex-col items-center gap-1 text-center">
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/30">
+                    Authorization: null
+                  </span>
+                  <ArrowRight className="w-5 h-5 text-emerald-400 rotate-90 md:rotate-0" />
+                  <span className="text-[11px] text-slate-400">Fly.io Sprites Gateway injects keys outside VM</span>
+                </div>
+                <div className="p-3 rounded-lg bg-emerald-950/30 border border-emerald-500/30 space-y-1">
+                  <p className="font-mono font-bold text-emerald-300">DURABLE EXTERNAL STATE</p>
+                  <p className="text-slate-300">Box · Pinecone · Deepgram · WorkOS</p>
+                  <p className="font-mono text-[11px] text-violet-300">Survives whole-OS rewind 100%</p>
+                  <p className="text-[11px] text-slate-400">Control Plane (`:8090`) isolated outside VM</p>
+                </div>
+              </div>
+
+              {/* ALLOWLISTED LIVE SPRITE FORENSIC AUDIT COMMANDS */}
+              <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                    <Terminal className="w-4 h-4 text-emerald-400" />
+                    Run Live Read-Only Forensic Commands Inside Sprite
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => handleRunShellAudit('env-audit')}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 font-mono text-[11px] text-emerald-300 cursor-pointer"
+                    >
+                      $ env | grep SECRET
+                    </button>
+                    <button
+                      onClick={() => handleRunShellAudit('connectors-discover')}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 font-mono text-[11px] text-sky-300 cursor-pointer"
+                    >
+                      $ sprite-env connectors list
+                    </button>
+                    <button
+                      onClick={() => handleRunShellAudit('list-generated')}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 font-mono text-[11px] text-violet-300 cursor-pointer"
+                    >
+                      $ ls microapps/generated
+                    </button>
+                  </div>
+                </div>
+                {shellAuditOut && (
+                  <pre className="p-3 rounded-lg bg-black/60 border border-slate-800 text-xs font-mono text-emerald-200 whitespace-pre-wrap">
+                    {`$ ${shellAuditOut.command}\n${shellAuditOut.stdout}`}
+                  </pre>
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1027,24 +1324,26 @@ export default function App() {
               </div>
 
               <div className="overflow-x-auto rounded-xl border border-slate-800">
-                <table className="w-full text-left text-xs font-mono">
+                <table className="w-full text-left text-xs font-mono table-fixed">
                   <thead className="bg-slate-950 text-slate-400">
                     <tr>
-                      <th className="p-2.5">Provider</th>
-                      <th className="p-2.5">Method &amp; Gateway URL</th>
-                      <th className="p-2.5">Auth Sent</th>
-                      <th className="p-2.5">Status</th>
+                      <th className="p-2.5 w-24">Provider</th>
+                      <th className="p-2.5 w-[34%]">Method &amp; Gateway URL</th>
+                      <th className="p-2.5 w-28">Auth Sent</th>
+                      <th className="p-2.5 w-24">Status</th>
                       <th className="p-2.5">Note</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
                     {(status?.gateway_telemetry || []).map((g) => (
-                      <tr key={g.id} className="hover:bg-slate-800/30">
+                      <tr key={g.id} className="hover:bg-slate-800/30 align-top">
                         <td className="p-2.5 uppercase text-emerald-300 font-bold">{g.provider}</td>
-                        <td className="p-2.5 text-slate-300 max-w-xs truncate">{g.method} {g.url}</td>
-                        <td className="p-2.5 text-amber-300">null (gateway)</td>
-                        <td className="p-2.5 text-emerald-400">{g.status_code} ({g.latency_ms}ms)</td>
-                        <td className="p-2.5 text-slate-400">{g.note}</td>
+                        <td className="p-2.5 text-slate-300 break-all">{g.method} {g.url}</td>
+                        <td className="p-2.5 text-amber-300">null (gw)</td>
+                        <td className={`p-2.5 ${g.status_code >= 400 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                          {g.status_code} ({g.latency_ms}ms)
+                        </td>
+                        <td className="p-2.5 text-slate-400 break-words">{g.note}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1095,8 +1394,11 @@ export default function App() {
 
                 {guestProbeResult && (
                   <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1 text-xs font-mono">
-                    <p className="text-emerald-400">
-                      GET /guest-preview/vault-brief -&gt; HTTP {guestProbeResult.allowedStatus} (GRANTED)
+                    <p className={guestProbeResult.allowedStatus === 200 ? 'text-emerald-400' : 'text-amber-300'}>
+                      GET /guest-preview/vault-brief -&gt; HTTP {guestProbeResult.allowedStatus}{' '}
+                      {guestProbeResult.allowedStatus === 200
+                        ? '(GRANTED)'
+                        : '(SCOPE GRANTED, BUT VAULT BRIEF IS CURRENTLY CRASHED — REWIND OS FIRST!)'}
                     </p>
                     <p className="text-rose-400">
                       GET /guest-preview/app-forge -&gt; HTTP {guestProbeResult.deniedStatus} (BLOCKED: {guestProbeResult.deniedMessage})

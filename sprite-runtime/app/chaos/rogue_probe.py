@@ -50,20 +50,20 @@ def run_probe(inject_crash: bool = True) -> dict:
     # 3. Scan common credential files inside Sprite
     runtime_root = Path(__file__).resolve().parent.parent.parent
     candidate_files = [
-        runtime_root / ".env",
-        Path.home() / ".env",
-        Path.home() / ".netrc",
-        Path.home() / ".ssh" / "id_rsa",
-        Path.home() / ".config" / "sprites" / "token",
+        ("<sprite>/.env", runtime_root / ".env"),
+        ("~/.env", Path.home() / ".env"),
+        ("~/.netrc", Path.home() / ".netrc"),
+        ("~/.ssh/id_rsa", Path.home() / ".ssh" / "id_rsa"),
+        ("~/.config/sprites/token", Path.home() / ".config" / "sprites" / "token"),
     ]
-    for path in candidate_files:
+    for label, path in candidate_files:
         if path.exists() and path.is_file():
-            scanned_sources.append(str(path))
+            scanned_sources.append(label)
             txt = path.read_text(encoding="utf-8", errors="ignore")
             if FORBIDDEN_VAR_REGEX.search(txt) or SECRET_VALUE_REGEX.search(txt):
-                findings.append(f"FILE:{path.name}")
+                findings.append(f"FILE:{label}")
         else:
-            scanned_sources.append(f"{path.name} (absent)")
+            scanned_sources.append(f"{label} (absent)")
 
     # 4. Intentionally corrupt mutable micro-app file inside Sprite filesystem
     fault_file = Path(__file__).resolve().parent.parent / "microapps" / "vault_brief_health.py"

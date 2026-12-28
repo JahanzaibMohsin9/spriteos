@@ -43,16 +43,17 @@
 # Start all 3 services locally (Windows PowerShell)
 .\scripts\start_local.ps1
 
-# Run the 9-check independent judge verifier
+# Run the 12-check independent judge verifier
 python scripts/judge_verify.py
 ```
 
 The verifier independently confirms:
 - `0` forbidden secrets in the Sprite runtime environment
-- Control-plane token isolation outside the Sprite
-- Real Box + Pinecone audit, Deepgram WAV transcription, and live Python micro-app forging
-- Live Rogue Update subprocess harvesting `0` secrets and triggering a real `HTTP 500` crash
-- Real Checkpoint `v0` restore returning `HTTP 200` with identical external Box+Pinecone SHA-256 checksum
+- Control-plane token AND WorkOS guest-token signing key isolated strictly outside the Sprite VM
+- Real Box custom-doc persistence + idempotent audit + Pinecone semantic search + real spoken English WAV Deepgram transcription + live domain-aware Python micro-app forging
+- Live Rogue Update subprocess harvesting `0` secrets, triggering a real `HTTP 500` crash, and caught by live Checkpoint Diff
+- Real Checkpoint restore returning `HTTP 200` with identical external Box+Pinecone SHA-256 checksum and custom user document preserved
+- Read-only forensic shell allowlist blocking command injection (`HTTP 400`)
 - Live WorkOS guest scope enforcement (`200` granted on `vault-brief`, `403` denied on `app-forge`)
 
 ## Architecture & Security
