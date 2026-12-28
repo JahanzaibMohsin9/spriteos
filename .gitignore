@@ -39,6 +39,7 @@ build/
 node_modules/
 web/dist/
 web/.vite/
+*.tsbuildinfo
 .next/
 .vercel/
 npm-debug.log*
