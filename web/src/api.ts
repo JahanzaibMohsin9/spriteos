@@ -150,6 +150,8 @@ export interface Build {
   }[]
   learned: string | null
   error: string | null
+  /** Set when it was written elsewhere and this computer then tested it itself. */
+  installed?: { at: number; seconds: number; checks: number }
 }
 
 export interface State {
@@ -160,6 +162,7 @@ export interface State {
   activity: { at: string; what: string; ms?: number; keys_found?: number | null }[]
   builds: Build[]
   can_build: boolean
+  daily: { at: number; documents: number; soon: number } | null
   computer: Computer | null
   saves: Save[]
   problem: string | null

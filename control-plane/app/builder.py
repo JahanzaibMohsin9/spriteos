@@ -7,6 +7,7 @@ import json
 import logging
 import secrets
 import time
+from pathlib import Path
 from typing import Protocol
 
 from .machine import Machine, RuntimeFailed
@@ -14,6 +15,7 @@ from .saves import SaveError
 from .writer import WriterError
 
 log = logging.getLogger(__name__)
+SHIPPED = Path(__file__).with_name("shipped")
 TRIES = 3
 _KEEP = 30
 _BUSY = ("planning", "writing", "testing", "rewinding")
@@ -24,6 +26,7 @@ class Writer(Protocol):
     async def plan(self, request: str, given: dict) -> dict: ...
     async def write(self, request: str, given: dict, plan: dict, lessons: list[str],
                     failures: list[dict]) -> dict: ...
+    async def reply(self, document: dict, wish: str) -> dict: ...
 
 
 class Builder:
@@ -155,6 +158,37 @@ class Builder:
             failures.append({"code": wrote["code"], "error": result["error"]})
         self._set(build, "failed", error=f"It still failed after {TRIES} tries. "
                                          "Nothing on the computer has changed.")
+
+    async def install_shipped(self) -> None:
+        """The example apps Claude wrote come with this code, with the record of their build.
+
+        They get no special treatment here. This computer is saved, runs the same checks itself,
+        and is rewound if one fails, and only then does an app and its record appear.
+        """
+        done_file = self._machine.data / "shipped.json"
+        done = Machine._read(done_file, [])
+        for file in sorted(SHIPPED.glob("*.json")):
+            if file.stem in done or self.busy:
+                continue
+            item = json.loads(file.read_text("utf-8"))
+            build, started = item["build"], time.time()
+            result, _ = await self._machine.try_out(
+                {"name": build["name"], "code": item["code"], "checks": build["checks"],
+                 "slug": None, "example": True}, lambda state, save: None)
+            if result["ok"]:
+                for entry in item["entries"]:
+                    await self._machine.change(
+                        "POST", f"/apps/{result['slug']}", {"action": "add", "value": entry})
+                build |= {"slug": result["slug"], "public": True, "installed": {
+                    "at": time.time(), "seconds": round(time.time() - started, 1),
+                    "checks": len(build["checks"])}}
+                self._builds = [build, *self._builds][:_KEEP]
+                self._keep()
+                self._machine.note("Tested and kept an example app Claude wrote")
+            else:
+                log.error("the example app %s failed here: %s", file.stem, result["error"])
+            done.append(file.stem)
+            done_file.write_text(json.dumps(done), "utf-8")
 
     # Memory helps, but a build never fails because of it.
 

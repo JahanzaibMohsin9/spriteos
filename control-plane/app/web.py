@@ -18,9 +18,10 @@ from . import changes
 from .auth import COOKIE, SESSION_S, Limiter, Sessions, Signer
 from .builder import Builder, Writer
 from .config import Settings
+from .daily import Daily
 from .machine import Machine, RuntimeFailed
 from .saves import SaveError, make_saves
-from .writer import Claude, Lent
+from .writer import Claude, Lent, WriterError
 
 
 def create_app(settings: Settings | None = None,
@@ -32,6 +33,7 @@ def create_app(settings: Settings | None = None,
     machine = Machine(settings, signer, make_saves(settings), runtime_transport)
     builder = Builder(machine, writer or Claude(
         settings.builder_model, settings.builder_effort, Lent(settings.data / "lent")))
+    daily = Daily(machine, builder)
     sign_ins, questions = Limiter(8, 300), Limiter(12, 60)
     all_questions, demos = Limiter(40, 60), Limiter(settings.demo_per_day, 86_400)
     ticks, all_ticks, looks = Limiter(20, 60), Limiter(60, 60), Limiter(30, 60)
@@ -40,13 +42,15 @@ def create_app(settings: Settings | None = None,
     async def lifespan(_: FastAPI):
         await machine.start()
         await builder.start()
+        daily.start()
         yield
+        await daily.aclose()
         await builder.aclose()
         await machine.aclose()
 
     app = FastAPI(title="SpriteOS control plane", lifespan=lifespan, docs_url=None,
                   redoc_url=None, openapi_url=None)
-    app.state.machine, app.state.builder = machine, builder
+    app.state.machine, app.state.builder, app.state.daily = machine, builder, daily
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -73,6 +77,10 @@ def create_app(settings: Settings | None = None,
 
     @app.exception_handler(SaveError)
     async def save_failed(_: Request, exc: SaveError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, 502)
+
+    @app.exception_handler(WriterError)
+    async def claude_failed(_: Request, exc: WriterError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, 502)
 
     def role(request: Request) -> str:
@@ -130,7 +138,7 @@ def create_app(settings: Settings | None = None,
                  "now": time.time(),
                  "activity": machine.activity(), "builds": builder.seen_by(who == "owner"),
                  "can_build": who == "owner" and await builder.writer.ready(),
-                 "computer": None, "saves": [], "problem": None}
+                 "daily": daily.seen_by(who), "computer": None, "saves": [], "problem": None}
         try:
             found["computer"] = await machine.ask("GET", "/state", role=who)
             found["saves"] = (await machine.list_saves())[:40]
@@ -184,6 +192,7 @@ def create_app(settings: Settings | None = None,
     class NewDocument(BaseModel):
         name: str = Field(min_length=1, max_length=80)
         text: str = Field(min_length=1, max_length=20_000)
+        example: bool = False  # a reply to an example is an example too
 
     @app.post("/api/documents", dependencies=OwnerOnly)
     async def add_document(body: NewDocument) -> dict:
@@ -195,7 +204,29 @@ def create_app(settings: Settings | None = None,
     async def add_examples() -> dict:
         done = await machine.change("POST", "/examples", None, save_as="Before adding examples")
         machine.note("Added the examples")
+        daily.again()  # reads them, and tries the example apps Claude wrote
         return done
+
+    class Pdf(BaseModel):
+        data: str = Field(min_length=1, max_length=8_000_000)
+
+    @app.post("/api/pdf", dependencies=OwnerOnly)
+    async def read_pdf(body: Pdf) -> dict:
+        return await machine.ask("POST", "/pdf", body.model_dump(), role="owner")
+
+    class Wish(BaseModel):
+        wish: str = Field("", max_length=400)
+
+    @app.post("/api/documents/{document_id}/draft", dependencies=OwnerOnly)
+    async def draft(document_id: str, body: Wish) -> dict:
+        """A reply, written by Claude. It is not saved or sent until the owner does that."""
+        known = (await machine.ask("GET", "/state", role="owner"))["documents"]
+        document = next((d for d in known if d["id"] == document_id), None)
+        if document is None:
+            raise HTTPException(404, "That document is not there any more.")
+        if not await builder.writer.ready():
+            raise HTTPException(409, "Claude is not signed in on the control Sprite yet.")
+        return await builder.writer.reply(document, body.wish)
 
     class NewBuild(BaseModel):
         request: str = Field(min_length=8, max_length=600)

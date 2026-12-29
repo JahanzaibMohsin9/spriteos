@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .config import settings
 
 TEMPLATES = Path(__file__).parent / "templates"
+PDF_READER = Path(__file__).with_name("read_pdf.py")
 KINDS = ("habits", "budget", "countdown")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 TIME_LIMIT_S = 10
@@ -135,7 +136,7 @@ async def run(program: Path, *args: str, stdin: str = "") -> object:
         raise ProgramError(f"{program.name} is missing")
 
     locked = (*LOCKED, str(apps_dir())) if settings.is_sprite and LOCKED \
-        and program.parent == apps_dir() else ()
+        and (program.parent == apps_dir() or program == PDF_READER) else ()
 
     def go() -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -261,7 +262,7 @@ async def create_examples() -> None:
         {"text": "Cedar gift box", "price": 32},
     ]})
     await create("Coming up", "countdown", True, {"items": [
-        {"text": "Lease notice deadline", "due": "2027-01-10"},
-        {"text": "Return window closes", "due": "2027-01-24"},
+        {"text": "Lease notice deadline", "due": "2027-01-22"},
+        {"text": "Return window closes", "due": "2027-02-07"},
         {"text": "Passport expires", "due": "2027-03-01"},
     ]})

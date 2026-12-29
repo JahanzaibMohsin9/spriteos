@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { api, type Build, type Check, type Doc, type MiniApp, type State } from './api'
-import { plural, seconds, title } from './format'
+import { dayOf, plural, seconds, title } from './format'
 import { Dialog, Problem, useAction } from './ui'
 
 type Refresh = { refresh: () => Promise<void> }
@@ -31,7 +31,8 @@ function CheckLine({ check }: { check: Check }) {
 
 /** Exactly what happened, as the control plane recorded it. */
 export function BuildLog({ build, local }: { build: Build; local: boolean }) {
-  const computer = local ? 'home folder' : 'whole computer'
+  const elsewhere = build.installed
+  const computer = local || elsewhere ? 'home folder' : 'whole computer'
   return (
     <div className="log">
       <blockquote>
@@ -92,6 +93,19 @@ export function BuildLog({ build, local }: { build: Build; local: boolean }) {
           <li data-kind="memory">
             <b>Remembered for next time</b>
             <span>{build.learned}</span>
+          </li>
+        )}
+        {elsewhere && (
+          <li data-kind="good">
+            <b>
+              Then {local ? 'this computer' : 'this Sprite'} tried it for itself, and kept it
+            </b>
+            <span>
+              Everything above ran on the owner’s own computer on {dayOf(build.started)}. On{' '}
+              {dayOf(elsewhere.at)} this {local ? 'computer' : 'Sprite'} made a save point and ran
+              the same {elsewhere.checks} checks again, ready to rewind. It took{' '}
+              {seconds(elsewhere.seconds * 1000)}.
+            </span>
           </li>
         )}
         {build.state === 'failed' && (
@@ -199,7 +213,7 @@ export function WrittenHere({ state }: { state: State }) {
   if (!builds.length) return null
   return (
     <section className="written">
-      <h2>Written here by Claude</h2>
+      <h2>Apps Claude wrote</h2>
       <ul>
         {builds.map((b) => (
           <li key={b.id}>
@@ -232,6 +246,7 @@ export function CurrentBuild({ state }: { state: State }) {
   const [closed, setClosed] = useState<string | null>(null)
   const build = state.builds[0]
   if (!build || closed === build.id) return null
+  if (build.installed) return null
   if (!isBusy(build) && state.now - (build.finished ?? 0) > 300) return null
   const name = build.name ?? (build.change ? 'a change' : 'a new app')
   return (

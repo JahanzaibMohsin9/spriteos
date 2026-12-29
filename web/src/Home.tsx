@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { api, type Answer, type Finding, type State } from './api'
 import { WrittenHere } from './Builds'
-import { daysUntil, longDay, plural, sentence, shortDate, title } from './format'
+import { clockOf, dayOf, daysUntil, longDay, plural, sentence, shortDate, title } from './format'
 import { Example, Problem, useAction } from './ui'
 
 function Due({ due }: { due: string | null }) {
@@ -118,7 +118,7 @@ function Start({ refresh }: { refresh: () => Promise<void> }) {
     <div className="empty">
       <p>There is nothing on this computer yet.</p>
       <p className="soft">
-        Add four example documents and three example apps. Visitors only ever see the examples.
+        Add some example documents and apps. Visitors only ever see the examples.
       </p>
       <button
         className="button"
@@ -200,6 +200,13 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
               !computer?.documents_error &&
               !computer?.documents_loading && (
               <p className="soft">No price rises or deadlines in your documents.</p>
+            )}
+            {state.daily && state.daily.documents > 0 && !broken && (
+              <p className="daily">
+                Nobody has to be here for this. On {dayOf(state.daily.at)} at{' '}
+                {clockOf(state.daily.at)} the computer woke up, saved itself and read all{' '}
+                {plural(state.daily.documents, 'document')} again.
+              </p>
             )}
           </section>
           <div className="side">

@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 import time
@@ -54,11 +55,11 @@ async def test_the_review_finds_rises_and_deadlines(call):
     listed = (await call("GET", "/state")).json()["findings"]
     found = {f["who"]: f for f in listed}
     cloud = found["CloudPeak Storage Inc"]
-    assert cloud["due"] == "2027-01-15"
+    assert cloud["due"] == "2027-01-29"
     assert cloud["facts"][0] == {"kind": "rise", "percent": 39.9, "before": 89.0, "after": 124.5}
-    assert found["Harborview Residential LLC"]["due"] == "2027-01-10"
+    assert found["Harborview Residential LLC"]["due"] == "2027-01-22"
     assert found["Nordic Craft Market"]["facts"] == [
-        {"kind": "date", "label": "Return window closes", "due": "2027-01-24"}]
+        {"kind": "date", "label": "Return window closes", "due": "2027-02-07"}]
     assert [f["due"] for f in listed] == sorted(f["due"] for f in listed)
 
 
@@ -110,7 +111,7 @@ async def test_the_rogue_program_does_real_damage_but_never_hunts_here(call):
     assert len(report["damage"]) == 2 and home.manifest() != before
     state = (await call("GET", "/state")).json()
     assert state["apps"] == [] and "SyntaxError" in state["review_error"]
-    assert len(state["documents"]) == 4  # those live outside the computer
+    assert len(state["documents"]) == 5  # those live outside the computer
 
 
 async def test_ransom_leaves_nothing_readable_and_no_key(call):
@@ -174,3 +175,51 @@ async def test_a_broken_app_fails_alone(call):
     apps = {a["slug"]: a for a in (await call("GET", "/state")).json()["apps"]}
     assert apps["example-daily-habits"]["error"] == "RuntimeError: boom"
     assert apps["example-holiday-budget"]["ok"]
+
+
+def a_pdf(line):
+    """The smallest PDF with one line of text."""
+    draw = f"BT /F1 12 Tf 20 100 Td ({line}) Tj ET".encode()
+    parts = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 200]/Contents 4 0 R"
+             b"/Resources<</Font<</F1 5 0 R>>>>>>",
+             b"<</Length %d>>stream\n%s\nendstream" % (len(draw), draw),
+             b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    out, at = b"%PDF-1.4\n", []
+    for n, part in enumerate(parts, 1):
+        at.append(len(out))
+        out += b"%d 0 obj%s endobj\n" % (n, part)
+    table = b"".join(b"%010d 00000 n \n" % a for a in at)
+    end = len(out)
+    return out + b"xref\n0 6\n0000000000 65535 f \n" + table + \
+        b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % end
+
+
+async def test_the_text_of_a_pdf_can_be_read_and_a_bad_one_says_so(call):
+    good = base64.b64encode(a_pdf("New monthly rate: $40.00")).decode()
+    read = await call("POST", "/pdf", {"data": good})
+    assert read.json() == {"text": "New monthly rate: $40.00", "pages": 1}
+    for data, problem in ((base64.b64encode(b"hello").decode(), "could not be read"),
+                          (base64.b64encode(a_pdf("")).decode(), "no text in it")):
+        refused = await call("POST", "/pdf", {"data": data})
+        assert refused.status_code == 422 and problem in refused.json()["detail"]
+    assert (await call("POST", "/pdf", {"data": good}, "visitor")).status_code == 403
+
+
+async def test_a_new_day_puts_the_examples_back_but_never_adds_any(call):
+    fresh = (await call("POST", "/examples/refresh")).json()
+    assert fresh == {"examples": False, "documents": 0}
+    assert (await call("GET", "/state")).json()["apps"] == []
+    await call("POST", "/examples")
+    before = (await call("GET", "/files")).json()
+    await call("POST", "/documents", {"name": "Holiday gifts receipt", "text": "x", "example": True})
+    await call("POST", "/apps/example-daily-habits", {"action": "toggle", "value": "0"})
+    assert (await call("GET", "/files")).json() != before
+    assert (await call("POST", "/examples/refresh")).json() == {"examples": True, "documents": 1}
+    assert (await call("GET", "/files")).json() == before
+
+
+async def test_the_owners_own_letters_are_not_searched_for_deadlines(call):
+    text = "New rent: $90\nDeadline: 2027-02-01"
+    await call("POST", "/documents", {"name": "Reply to Rent", "text": text})
+    assert (await call("GET", "/state")).json()["findings"] == []

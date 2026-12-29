@@ -1,0 +1,60 @@
+{
+ "build": {
+  "id": "a9486651b669",
+  "request": "A checklist for answering this lease renewal, with the notice deadline counted down and what the 3% cap would save me a month",
+  "slug": "example-lease-renewal-checklist",
+  "name": "Lease Renewal Checklist",
+  "document": "Apartment lease renewal.txt",
+  "change": false,
+  "state": "done",
+  "started": 1798524617.4185467,
+  "public": true,
+  "checks": [
+   {
+    "action": "add",
+    "value": "",
+    "shows": "105.50"
+   },
+   {
+    "action": "add",
+    "value": "Email Harborview asking for the 3% lock under clause 14.2",
+    "shows": "Email Harborview asking for the 3% lock under clause 14.2"
+   },
+   {
+    "action": "toggle",
+    "value": "0",
+    "shows": ""
+   },
+   {
+    "action": "remove",
+    "value": "0",
+    "shows": ""
+   }
+  ],
+  "lessons": [
+   "Everything an action prints must come only from saved data, so that showing the app again right after any action gives exactly the same output, with no one-time messages added."
+  ],
+  "tries": [
+   {
+    "lines": 128,
+    "write_s": 21.1,
+    "passed": [
+     "Opens",
+     "add '' shows '105.50'",
+     "add 'Email Harborview asking for the 3% lock under clause 14.2' shows 'Email Harborview asking for the 3% lock under clause 14.2'",
+     "toggle '0'",
+     "remove '0'",
+     "Survives odd input",
+     "Touches only its own files"
+    ],
+    "error": null,
+    "rewind": null
+   }
+  ],
+  "learned": null,
+  "error": null,
+  "finished": 1798524652.7541938
+ },
+ "entries": [],
+ "code": "#!/usr/bin/env python3\n\"\"\"Lease Renewal Checklist for the Harborview Residential renewal.\"\"\"\nimport json\nimport sys\nfrom datetime import date\nfrom pathlib import Path\n\nDATA = Path(__file__).with_suffix(\".json\")\n\nLANDLORD = \"Harborview Residential LLC\"\nCURRENT_RENT = 2150.00\nPROPOSED_RENT = 2320.00\nCAP = 0.03\nDEADLINE = date(2027, 1, 22)\n\nSTARTING_ITEMS = [\n    {\"text\": \"Ask for the 12-month lock at a 3% cap (clause 14.2)\", \"done\": False},\n    {\"text\": \"Get my answer to Harborview before 22 Jan 2027\", \"done\": False},\n]\n\n\ndef money(x):\n    return \"${:,.2f}\".format(x)\n\n\ndef load():\n    if not DATA.exists():\n        return {\"items\": [dict(i) for i in STARTING_ITEMS]}\n    data = json.loads(DATA.read_text(encoding=\"utf-8\"))\n    if not isinstance(data, dict) or not isinstance(data.get(\"items\"), list):\n        raise ValueError(\"Data file %s does not hold a checklist\" % DATA)\n    return data\n\n\ndef save(data):\n    DATA.write_text(json.dumps(data, indent=2), encoding=\"utf-8\")\n\n\ndef parse_index(raw, items):\n    if raw is None or not raw.strip():\n        sys.exit(\"Type the row number to use, starting from 0.\")\n    s = raw.strip().lstrip(\"#\")\n    try:\n        i = int(s)\n    except ValueError:\n        sys.exit(\"Type a row number such as 0 or 1.\")\n    if not items:\n        sys.exit(\"There are no rows yet; add a step first.\")\n    if i < 0 or i >= len(items):\n        sys.exit(\"Type a row number from 0 to %d.\" % (len(items) - 1))\n    return i\n\n\ndef render(data):\n    items = data[\"items\"]\n    capped = round(CURRENT_RENT * (1 + CAP), 2)\n    saving = round(PROPOSED_RENT - capped, 2)\n    days = (DEADLINE - date.today()).days\n    total = len(items)\n    done = sum(1 for i in items if i.get(\"done\"))\n    all_done = total > 0 and done == total\n\n    if days > 1:\n        headline = \"%d days left to answer Harborview\" % days\n    elif days == 1:\n        headline = \"1 day left to answer Harborview\"\n    elif days == 0:\n        headline = \"Today is the last day to answer Harborview\"\n    else:\n        headline = \"The 22 Jan 2027 notice deadline has passed\"\n\n    note = (\"The 3%% cap would save %s a month: %s instead of %s \"\n            \"(%s a year). Current rent is %s.\"\n            % (money(saving), money(capped), money(PROPOSED_RENT),\n               money(saving * 12), money(CURRENT_RENT)))\n\n    rows = [{\"text\": \"Notice deadline: 22 Jan 2027\",\n             \"value\": (\"%d days\" % days) if days >= 0 else \"passed\",\n             \"alert\": days <= 7 and not all_done},\n            {\"text\": \"Saved each month with the 3% cap\",\n             \"value\": \"{:,.2f}\".format(saving)}]\n    rows = []\n    for it in items:\n        rows.append({\"text\": str(it.get(\"text\", \"\")),\n                     \"done\": bool(it.get(\"done\")),\n                     \"can_toggle\": True})\n\n    out = {\n        \"name\": \"Lease Renewal Checklist\",\n        \"headline\": headline[:59],\n        \"note\": note + \" Saving: {:,.2f}/month.\".format(saving),\n        \"alert\": days <= 7 and not all_done,\n        \"add_hint\": \"Email Harborview asking for the 3% lock\",\n        \"rows\": rows,\n    }\n    if total:\n        out[\"progress\"] = round(done / total, 3)\n    print(json.dumps(out))\n\n\ndef main():\n    args = sys.argv[1:]\n    data = load()\n    items = data[\"items\"]\n\n    if args:\n        action = args[0].strip().lower()\n        rest = \" \".join(args[1:])\n        if action == \"add\":\n            text = \" \".join(rest.split())\n            if text:\n                items.append({\"text\": text[:200], \"done\": False})\n        elif action == \"toggle\":\n            i = parse_index(rest, items)\n            items[i][\"done\"] = not bool(items[i].get(\"done\"))\n        elif action == \"remove\":\n            i = parse_index(rest, items)\n            items.pop(i)\n        else:\n            sys.exit(\"Use add, toggle or remove.\")\n        save(data)\n\n    render(data)\n\n\nif __name__ == \"__main__\":\n    main()\n"
+}

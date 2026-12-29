@@ -73,10 +73,10 @@ async def test_visitors_only_see_examples(on_sprite, call):
     await call("POST", "/documents", {"name": "Diary", "text": "Lease secret deadline"})
     assert (await call("POST", "/examples")).status_code == 200
     seen = (await call("GET", "/state", role="visitor")).json()
-    assert len(seen["documents"]) == 4 and all(d["example"] for d in seen["documents"])
+    assert len(seen["documents"]) == 5 and all(d["example"] for d in seen["documents"])
     asked = await call("POST", "/ask", {"text": "lease secret deadline"}, role="visitor")
     assert asked.json()["matches"] and "Diary" not in asked.text
-    assert len((await call("GET", "/state")).json()["documents"]) == 5
+    assert len((await call("GET", "/state")).json()["documents"]) == 6
 
 
 async def test_nothing_is_pretended_when_a_service_is_missing(on_sprite, call):

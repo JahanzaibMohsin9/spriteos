@@ -538,7 +538,20 @@ input[type='radio'] {
   overflow-wrap: anywhere;
 }
 .paper .make {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   margin-top: 28px;
+}
+.paper .linked {
+  margin-top: 8px;
+  color: var(--muted);
+}
+.daily {
+  max-width: 34rem;
+  margin-top: 20px;
+  color: var(--muted);
+  font-size: 0.9375rem;
 }
 .back {
   display: none;

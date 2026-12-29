@@ -24,6 +24,10 @@ export const clock = (iso: string) =>
 export const dayAndClock = (iso: string) =>
   `${new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${clock(iso)}`
 
+/** A moment in seconds since 1970, as the control plane sends them. */
+export const dayOf = (at: number) => shortDate(new Date(at * 1000).toLocaleDateString('en-CA'))
+export const clockOf = (at: number) => clock(new Date(at * 1000).toISOString())
+
 export const money = (value: number) =>
   `$${value.toLocaleString('en-US', { minimumFractionDigits: 2 })}`.replace(/\.00$/, '')
 

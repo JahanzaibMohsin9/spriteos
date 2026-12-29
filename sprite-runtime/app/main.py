@@ -30,6 +30,7 @@ from .stores import (
 
 _DOCUMENTS_TTL_S = 120  # saving a document refreshes it at once
 _PATIENCE_S = 2  # how long the page waits for a service before showing everything else
+REPLY = "Reply to "  # what the owner sends, so it holds no deadlines to find
 Role = Annotated[str, Depends(caller)]
 Owner = Annotated[str, Depends(owner)]
 
@@ -163,8 +164,9 @@ async def state(role: Role) -> dict:
             return nothing | {"documents_loading": True}
         docs = [d for d in listed if mine or d.example]
         plain = [asdict(d) for d in docs]
+        received = [d for d in plain if not d["name"].startswith(REPLY)]
         try:
-            return nothing | {"documents": plain, "findings": await home.review(plain)}
+            return nothing | {"documents": plain, "findings": await home.review(received)}
         except home.ProgramError as exc:
             return nothing | {"documents": plain, "review_error": str(exc)}
 
@@ -180,11 +182,22 @@ async def state(role: Role) -> dict:
 class NewDocument(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     text: str = Field(min_length=1, max_length=20_000)
+    example: bool = False
 
 
 @app.post("/documents")
 async def add_document(new: NewDocument, _: Owner) -> dict:
-    return asdict(await runtime.add(new.name, new.text, example=False))
+    return asdict(await runtime.add(new.name, new.text, new.example))
+
+
+class Pdf(BaseModel):
+    data: str = Field(min_length=1, max_length=8_000_000)  # base64
+
+
+@app.post("/pdf")
+async def read_pdf(pdf: Pdf, _: Owner) -> dict:
+    """The text of a PDF, for the owner to check before it is saved."""
+    return await home.run(home.PDF_READER, stdin=pdf.data)
 
 
 @app.post("/examples")
@@ -193,6 +206,19 @@ async def add_examples(_: Owner) -> dict:
         await runtime.add(name, text, example=True)
     await home.create_examples()
     return {"documents": len(examples.DOCUMENTS)}
+
+
+@app.post("/examples/refresh")
+async def refresh_examples(_: Owner) -> dict:
+    """Once a day: put the examples back as they should be, if this computer has them at all.
+    A visitor's ticks from yesterday go, habits end today, and changed documents are updated."""
+    known = {d.name: d.text for d in await runtime.list() if d.example}
+    changed = [n for n, text in examples.DOCUMENTS.items() if known and known.get(n) != text]
+    for name in changed:
+        await runtime.add(name, examples.DOCUMENTS[name], example=True)
+    if known:
+        await home.create_examples()
+    return {"examples": bool(known), "documents": len(changed)}
 
 
 class Question(BaseModel):

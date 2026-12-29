@@ -240,6 +240,8 @@ class Machine:
         self.note("Undid an interrupted build", save=save_id)
 
     async def stay_awake(self, seconds: float) -> None:
+        if not seconds and self.demo["phase"] in ("breaking", "broken", "rewinding"):
+            return  # somebody else still counts on being rewound
         try:
             await self.saves.stay_awake(seconds)
         except SaveError:

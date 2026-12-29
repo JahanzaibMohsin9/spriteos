@@ -1,12 +1,14 @@
 import asyncio
 import json
 import subprocess
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 
-from app.builder import Builder
 from app import lend
+from app.builder import SHIPPED, Builder
+from app.machine import RuntimeFailed
 from app.writer import Claude, Lent, WriterError
 
 from .test_control_plane import make, signed_in  # noqa: F401
@@ -213,3 +215,86 @@ async def test_claude_gets_no_tools_and_none_of_our_secrets(monkeypatch):
     assert args[args.index("--tools") + 1] == "" and "--safe-mode" in args
     assert not {"SPRITES_CONTROL_TOKEN", "ANTHROPIC_API_KEY"} & more["env"].keys()
     assert "Count water" in more["input"] and "Count water" not in " ".join(args)
+
+
+@pytest.fixture
+def shipped(tmp_path, monkeypatch):
+    def put(code):
+        folder = tmp_path / "shipped"
+        folder.mkdir(exist_ok=True)
+        build = {"id": "1", "name": "Water", "slug": "water", "state": "done", "public": False,
+                 "checks": PLAN["checks"], "lessons": [], "learned": None, "started": 1.0}
+        (folder / "1-water.json").write_text(json.dumps(
+            {"build": build, "entries": ["2 glasses"], "code": code}))
+        monkeypatch.setattr("app.builder.SHIPPED", folder)
+    return put
+
+
+async def test_a_shipped_app_is_tested_here_before_it_appears(site, shipped):
+    shipped("good")
+    client, computer, _, seen, builder = site()
+    await builder.install_shipped()
+    build, = (await client.get("/api/state")).json()["builds"]
+    assert build["public"] and build["installed"]["checks"] == 1 and build["started"] == 1.0
+    assert next(b for p, b in seen if p == "/builds")["example"] is True
+    assert ("owner", "POST", "/apps/water") in computer.requests
+    await builder.install_shipped()
+    assert len([p for p, _ in seen if p == "/builds"]) == 1  # once is enough
+
+
+async def test_a_shipped_app_that_fails_here_leaves_nothing_behind(site, shipped):
+    shipped("bad")
+    client, computer, _, _, builder = site()
+    await builder.install_shipped()
+    assert (await client.get("/api/state")).json()["builds"] == []
+    assert not (computer.home / "apps" / "water.py").exists()
+    assert (computer.home / "rules.py").read_text() == "fine"
+
+
+def test_every_shipped_build_is_complete():
+    files = sorted(SHIPPED.glob("*.json"))
+    assert len(files) == 3
+    for file in files:
+        item = json.loads(file.read_text("utf-8"))
+        assert item["code"].count("\n") + 1 >= item["build"]["tries"][-1]["lines"] - 1
+        assert item["build"]["state"] == "done" and item["build"]["checks"]
+        assert "save" not in item["build"]
+
+
+async def test_once_a_day_it_saves_and_reads_everything_by_itself(site):
+    client, computer, _, _, _ = site()
+    daily, real = client._transport.app.state.daily, computer.handle
+    soon = (datetime.now(UTC) + timedelta(days=3)).date().isoformat()
+    state = {"documents": [{}, {}], "findings": [{"due": soon}, {"due": None}],
+             "documents_error": "Box is down", "documents_loading": False, "review_error": None}
+
+    def handle(request):
+        return httpx.Response(200, json=state) if request.url.path == "/state" else real(request)
+    daily._machine._http._transport = httpx.MockTransport(handle)
+    assert daily.due() and daily.seen_by("visitor") is None
+    with pytest.raises(RuntimeFailed, match="Box is down"):
+        await daily.run()
+    assert daily.due()  # so it tries again
+    state["documents_error"] = None
+    await daily.run()
+    assert not daily.due()
+    shown = daily.seen_by("visitor")
+    assert (shown["documents"], shown["soon"]) == (2, 1)
+    assert ("owner", "POST", "/examples/refresh") in computer.requests
+    assert any(s["comment"] == "Daily save point" for s in await daily._machine.list_saves())
+    daily.last["day"] = "2026-01-01"
+    assert daily.due()
+
+
+async def test_a_reply_is_only_a_draft_and_only_for_the_owner(site):
+    client, computer, claude, _, _ = site()
+
+    async def reply(document, wish):
+        return {"text": f"About {document['name']}: {wish}"}
+    claude.reply = reply
+    assert (await client.post("/api/documents/1/draft", json={"wish": "less"})).status_code == 401
+    await signed_in(client)
+    drafted = await client.post("/api/documents/1/draft", json={"wish": "less"})
+    assert drafted.json() == {"text": "About Lease: less"}
+    assert ("owner", "POST", "/documents") not in computer.requests
+    assert (await client.post("/api/documents/9/draft", json={})).status_code == 404

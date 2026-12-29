@@ -1,0 +1,98 @@
+{
+ "build": {
+  "id": "0a2d3d52bfcc",
+  "request": "Shared trip costs for Ana, Ben and Cy. I type things like 'Ben paid 60 for fuel' or 'Ana paid 30 for lunch with Cy' and it splits each one between the right people and tells me the fewest payments that settle everything, like 'Cy pays Ben $35'.",
+  "slug": "trip-split",
+  "name": "Trip Split",
+  "change": false,
+  "state": "done",
+  "started": 1798520978.555328,
+  "public": true,
+  "checks": [
+   {
+    "action": "add",
+    "value": "Ben paid 60 for fuel",
+    "shows": "fuel"
+   },
+   {
+    "action": "add",
+    "value": "Ana paid 30 for lunch with Cy",
+    "shows": "35"
+   },
+   {
+    "action": "add",
+    "value": "Cy paid 90 for hotel",
+    "shows": "25"
+   },
+   {
+    "action": "remove",
+    "value": "99",
+    "shows": ""
+   }
+  ],
+  "lessons": [],
+  "tries": [
+   {
+    "lines": 242,
+    "write_s": 49.6,
+    "passed": [
+     "Opens",
+     "add 'Ben paid 60 for fuel' shows 'fuel'",
+     "add 'Ana paid 30 for lunch with Cy' shows '35'",
+     "add 'Cy paid 90 for hotel' shows '25'"
+    ],
+    "error": "remove '99': There is no row 99; pick one from the list.",
+    "rewind": {
+     "save": "save-20261229-051036-641",
+     "restore_ms": 8,
+     "total_ms": 33,
+     "files": 22,
+     "verified": true
+    }
+   },
+   {
+    "lines": 242,
+    "write_s": 33.2,
+    "passed": [
+     "Opens",
+     "add 'Ben paid 60 for fuel' shows 'fuel'",
+     "add 'Ana paid 30 for lunch with Cy' shows '35'",
+     "add 'Cy paid 90 for hotel' shows '25'"
+    ],
+    "error": "remove '99': after remove it showed 'Ana pays Cy $25 and 1 more | There is no row 99, so nothing changed. Total spent $180. Ana owes $35, Ben is owed $10, Cy', but opened again it shows 'Ana pays Cy $25 and 1 more | Total spent $180. Ana owes $35, Ben is owed $10, Cy is owed $25. Tick a payment once it is '",
+    "rewind": {
+     "save": "save-20261229-051110-693",
+     "restore_ms": 6,
+     "total_ms": 25,
+     "files": 22,
+     "verified": true
+    }
+   },
+   {
+    "lines": 235,
+    "write_s": 31.9,
+    "passed": [
+     "Opens",
+     "add 'Ben paid 60 for fuel' shows 'fuel'",
+     "add 'Ana paid 30 for lunch with Cy' shows '35'",
+     "add 'Cy paid 90 for hotel' shows '25'",
+     "remove '99'",
+     "Survives odd input",
+     "Touches only its own files"
+    ],
+    "error": null,
+    "rewind": null
+   }
+  ],
+  "learned": "Everything an action prints must come only from saved data, so that showing the app again right after any action gives exactly the same output, with no one-time messages added.",
+  "error": null,
+  "finished": 1798521104.956016,
+  "document": null
+ },
+ "entries": [
+  "Ben paid 60 for fuel",
+  "Ana paid 30 for lunch with Cy",
+  "Cy paid 90 for hotel"
+ ],
+ "code": "import sys, json, re\nfrom pathlib import Path\nfrom decimal import Decimal, InvalidOperation\n\nDATA = Path(__file__).with_suffix(\".json\")\nPEOPLE = [\"Ana\", \"Ben\", \"Cy\"]\nNAME_RE = r\"\\b(ana|ben|cy)\\b\"\nHINT = \"Ben paid 60 for fuel\"\n\n\ndef load():\n    try:\n        raw = json.loads(DATA.read_text(encoding=\"utf-8\"))\n        items = raw.get(\"items\", []) if isinstance(raw, dict) else []\n    except Exception:\n        return []\n    good = []\n    for it in items if isinstance(items, list) else []:\n        try:\n            kind = it.get(\"kind\")\n            payer = it.get(\"payer\")\n            cents = int(it.get(\"cents\"))\n            if payer not in PEOPLE or cents <= 0 or cents > 10**11:\n                continue\n            if kind == \"transfer\":\n                to = it.get(\"to\")\n                if to in PEOPLE and to != payer:\n                    good.append({\"kind\": \"transfer\", \"payer\": payer, \"to\": to, \"cents\": cents})\n            elif kind == \"expense\":\n                parts = [p for p in PEOPLE if p in (it.get(\"parts\") or [])]\n                if payer not in parts:\n                    parts = [p for p in PEOPLE if p == payer or p in parts]\n                good.append({\"kind\": \"expense\", \"payer\": payer, \"cents\": cents,\n                             \"parts\": parts or list(PEOPLE),\n                             \"what\": str(it.get(\"what\") or \"expense\")[:60]})\n        except Exception:\n            continue\n    return good\n\n\ndef save(items):\n    try:\n        DATA.write_text(json.dumps({\"items\": items}, indent=1), encoding=\"utf-8\")\n    except Exception:\n        pass\n\n\ndef money(c):\n    c = int(c)\n    if c % 100 == 0:\n        return \"$%d\" % (c // 100)\n    return \"$%d.%02d\" % (c // 100, c % 100)\n\n\ndef cap(n):\n    return n[0].upper() + n[1:].lower()\n\n\ndef parse_amount(t):\n    m = re.search(r\"(\\d[\\d,]{0,11}(?:\\.\\d{1,2})?)\", t)\n    if not m:\n        return None, None\n    try:\n        v = Decimal(m.group(1).replace(\",\", \"\"))\n    except InvalidOperation:\n        return None, None\n    cents = int((v * 100).to_integral_value())\n    if cents <= 0 or cents > 10**11:\n        return None, None\n    return cents, m\n\n\ndef parse(text):\n    t = \" \".join(text.strip().split())\n    low = t.lower()\n    names = [(m.group(1), m.start(), m.end()) for m in re.finditer(NAME_RE, low)]\n    if not names:\n        sys.exit(\"Start with who paid, like 'Ben paid 60 for fuel'.\")\n    cents, am = parse_amount(low)\n    if cents is None:\n        sys.exit(\"Include an amount, like 'Ben paid 60 for fuel'.\")\n    payer = cap(names[0][0])\n    after = low[names[0][2]:]\n\n    tm = re.match(r\"\\s*(?:paid back|paid|pays|gave|sent|repaid)\\s+(ana|ben|cy)\\b\", after)\n    to = None\n    if tm:\n        to = cap(tm.group(1))\n    elif \" for \" not in low and \" with \" not in low:\n        tm2 = re.search(r\"\\b(?:to|back to)\\s+(ana|ben|cy)\\b\", after)\n        if tm2:\n            to = cap(tm2.group(1))\n    if to:\n        if to == payer:\n            sys.exit(\"Someone cannot pay themselves; try 'Cy paid Ben 35'.\")\n        return {\"kind\": \"transfer\", \"payer\": payer, \"to\": to, \"cents\": cents}\n\n    parts = list(PEOPLE)\n    wm = re.search(r\"\\b(?:with|between|split with|shared with)\\b(.*)$\", low)\n    if wm and not re.search(r\"\\b(everyone|everybody|all|the group)\\b\", wm.group(1)):\n        others = [cap(n) for n in re.findall(NAME_RE, wm.group(1))]\n        if others:\n            parts = [p for p in PEOPLE if p == payer or p in others]\n\n    fm = re.search(r\"\\bfor\\s+(.*?)(?:\\s+(?:with|between|split|shared)\\b.*)?$\", t, re.I)\n    if fm:\n        what = fm.group(1)\n    else:\n        rest = t[:am.start()] + \" \" + t[am.end():]\n        rest = re.sub(r\"(?i)\\b(ana|ben|cy|paid|pays|spent|bought|covered|on|with|between|and)\\b\", \" \", rest)\n        what = rest\n    what = re.sub(r\"[\\$\\d.,]+\", \" \", what) if not re.search(r\"[a-z]\", what, re.I) else what\n    what = \" \".join(what.replace(\"$\", \" \").split()).strip(\" .,;:-\")[:40]\n    if not what:\n        what = \"expense\"\n    return {\"kind\": \"expense\", \"payer\": payer, \"cents\": cents, \"parts\": parts, \"what\": what}\n\n\ndef balances(items):\n    bal = {p: 0 for p in PEOPLE}\n    for it in items:\n        if it[\"kind\"] == \"transfer\":\n            bal[it[\"payer\"]] += it[\"cents\"]\n            bal[it[\"to\"]] -= it[\"cents\"]\n        else:\n            parts = it[\"parts\"]\n            share, extra = divmod(it[\"cents\"], len(parts))\n            bal[it[\"payer\"]] += it[\"cents\"]\n            for i, p in enumerate(parts):\n                bal[p] -= share + (1 if i < extra else 0)\n    return bal\n\n\ndef settle(bal):\n    b = dict(bal)\n    pays = []\n    for _ in range(10):\n        cred = max(PEOPLE, key=lambda p: b[p])\n        debt = min(PEOPLE, key=lambda p: b[p])\n        amt = min(b[cred], -b[debt])\n        if amt <= 0:\n            break\n        pays.append((debt, cred, amt))\n        b[cred] -= amt\n        b[debt] += amt\n    return pays\n\n\ndef build(items):\n    bal = balances(items)\n    pays = settle(bal)\n    rows = []\n    for it in items:\n        if it[\"kind\"] == \"transfer\":\n            rows.append({\"text\": \"%s paid %s back\" % (it[\"payer\"], it[\"to\"]),\n                         \"value\": money(it[\"cents\"]), \"done\": True})\n        else:\n            txt = \"%s: %s\" % (it[\"payer\"], it[\"what\"])\n            if len(it[\"parts\"]) < len(PEOPLE):\n                others = [p for p in it[\"parts\"] if p != it[\"payer\"]]\n                txt += (\" (with %s)\" % \" and \".join(others)) if others else (\" (just %s)\" % it[\"payer\"])\n            rows.append({\"text\": txt, \"value\": money(it[\"cents\"])})\n    for d, c, a in pays:\n        rows.append({\"text\": \"%s pays %s\" % (d, c), \"value\": money(a),\n                     \"can_toggle\": True, \"done\": False, \"alert\": True})\n\n    total = sum(it[\"cents\"] for it in items if it[\"kind\"] == \"expense\")\n    if not items:\n        headline = \"No trip costs yet\"\n        note = \"Type who paid, how much and what for.\"\n    elif not pays:\n        headline = \"Everyone is square\"\n        note = \"Total spent %s.\" % money(total)\n    else:\n        d, c, a = pays[0]\n        headline = \"%s pays %s %s\" % (d, c, money(a))\n        if len(pays) > 1:\n            headline += \" and %d more\" % (len(pays) - 1)\n        bits = []\n        for p in PEOPLE:\n            if bal[p] > 0:\n                bits.append(\"%s is owed %s\" % (p, money(bal[p])))\n            elif bal[p] < 0:\n                bits.append(\"%s owes %s\" % (p, money(-bal[p])))\n        note = \"Total spent %s. %s. Tick a payment once it is made.\" % (money(total), \", \".join(bits))\n    out = {\"name\": \"Trip Split\", \"headline\": headline[:59], \"note\": note,\n           \"alert\": bool(pays), \"add_hint\": HINT, \"rows\": rows}\n    return out, pays\n\n\ndef get_index(args):\n    s = \" \".join(args).strip()\n    if not re.fullmatch(r\"\\d{1,9}\", s):\n        sys.exit(\"Pick a row by its number, starting from 0.\")\n    return int(s)\n\n\ndef main():\n    argv = sys.argv[1:]\n    items = load()\n    cmd = argv[0].strip().lower() if argv else \"show\"\n    if cmd == \"show\":\n        pass\n    elif cmd == \"add\":\n        text = \" \".join(argv[1:])\n        if not text.strip():\n            sys.exit(\"Type something like 'Ben paid 60 for fuel'.\")\n        items.append(parse(text[:300]))\n    elif cmd in (\"toggle\", \"remove\"):\n        out, pays = build(items)\n        i = get_index(argv[1:])\n        if i < len(items):\n            if cmd == \"remove\":\n                items.pop(i)\n        elif i < len(out[\"rows\"]):\n            k = i - len(items)\n            if cmd == \"toggle\" and 0 <= k < len(pays):\n                d, c, a = pays[k]\n                items.append({\"kind\": \"transfer\", \"payer\": d, \"to\": c, \"cents\": a})\n        # out of range: nothing changes, show the saved state as is\n    else:\n        sys.exit(\"Type something like 'Ben paid 60 for fuel'.\")\n    save(items)\n    out, _ = build(items)\n    print(json.dumps(out))\n\n\nif __name__ == \"__main__\":\n    try:\n        main()\n    except SystemExit:\n        raise\n    except Exception:\n        sys.exit(\"That did not work; try 'Ben paid 60 for fuel'.\")\n"
+}
