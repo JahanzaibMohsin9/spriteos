@@ -548,12 +548,14 @@ input[type='radio'] {
 .shelf b {
   display: block;
   font-weight: 560;
+  overflow-wrap: anywhere;
 }
 .shelf span {
   color: var(--muted);
   font-size: 0.9375rem;
 }
 .paper {
+  min-width: 0;
   padding: 32px 36px 40px;
   border-radius: var(--radius);
   background: var(--surface);
@@ -565,6 +567,8 @@ input[type='radio'] {
   gap: 16px;
 }
 .paper h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 1.5rem;
   font-stretch: 108%;
   letter-spacing: -0.01em;
