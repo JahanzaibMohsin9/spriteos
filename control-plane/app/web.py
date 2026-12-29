@@ -158,7 +158,7 @@ def create_app(settings: Settings | None = None,
                 "now": time.time(), "record": machine.record(), "activity": machine.activity(),
                 "builds": builder.seen_by(who == "owner"), "can_build": can_build,
                 "daily": daily.seen_by(who), "computer": computer, "saves": saves,
-                "problem": problem}
+                "problem": problem, "restoring": machine.restoring}
 
     class Question(BaseModel):
         text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]

@@ -143,7 +143,7 @@ export default function App() {
     ? ['off', 'No connection']
     : phase === 'broken' || phase === 'breaking'
       ? ['bad', 'Broken']
-      : phase === 'rewinding'
+      : phase === 'rewinding' || state?.restoring
         ? ['wait', 'Rewinding']
         : state?.problem || !state?.computer
           ? ['wait', 'Waking up']

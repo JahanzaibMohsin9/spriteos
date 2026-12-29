@@ -39,7 +39,7 @@ class Machine:
             base_url=settings.runtime_url, timeout=90, limits=FRESH, transport=transport)
         self._lock = asyncio.Lock()  # one change, save or rewind at a time
         self._timer: asyncio.Task | None = None
-        self._restoring = False
+        self.restoring = False
         self._turn = asyncio.Event()  # set, and replaced, whenever the whole computer changes
         self.playing = False  # a visitor's break or bad program is on its way
         self.data = settings.data
@@ -105,7 +105,7 @@ class Machine:
         """Everything on screen, and never a mix of before and after a break or a rewind. A
         request that was under way when the computer changed is dropped and sent again."""
         for _ in range(4):
-            if self._restoring:
+            if self.restoring:
                 break
             turned = asyncio.create_task(self._turn.wait())
             asked = asyncio.create_task(self.ask("GET", "/state", role=role, timeout=_LOOK_S))
@@ -252,12 +252,12 @@ class Machine:
 
     async def _rewind(self, save_id: str) -> dict:
         """Restore, wait until it answers, and compare every file in the home folder."""
-        self._restoring = True
+        self.restoring = True
         self._turned()
         try:
             return await self._restore(save_id)
         finally:
-            self._restoring = False
+            self.restoring = False
             self._turned()
 
     async def _restore(self, save_id: str) -> dict:

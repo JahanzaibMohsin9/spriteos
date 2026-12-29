@@ -36,7 +36,7 @@ def check(name, passed, detail=""):
 def play(path, body):
     """Like `call`, but waits when the computer was only just rewound."""
     code, reply = call("POST", path, body)
-    if code == 429 and "Ready in" in reply["detail"]:
+    if code in (409, 429) and "Ready in" in reply["detail"]:
         time.sleep(int(reply["detail"].split("Ready in ")[1].split()[0]))
         code, reply = call("POST", path, body)
     return code, reply

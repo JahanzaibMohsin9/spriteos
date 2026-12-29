@@ -176,6 +176,8 @@ export interface State {
   computer: Computer | null
   saves: Save[]
   problem: string | null
+  /** A rewind is under way, whoever asked for it. */
+  restoring: boolean
 }
 
 export interface Match {

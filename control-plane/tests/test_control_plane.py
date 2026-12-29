@@ -475,7 +475,7 @@ async def test_nobody_waits_for_a_computer_that_is_being_restored(make):
     started = time.perf_counter()
     seen = (await client.get("/api/state")).json()
     assert time.perf_counter() - started < 0.4
-    assert (seen["demo"]["phase"], seen["computer"]) == ("rewinding", None)
+    assert (seen["demo"]["phase"], seen["computer"]) == ("rewinding", None) and seen["restoring"]
     assert (await rewinding).json()["phase"] == "done"
     assert (await client.get("/api/state")).json()["computer"]["ok"]
 
