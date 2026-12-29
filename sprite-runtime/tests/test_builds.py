@@ -134,6 +134,15 @@ async def test_lessons_come_back_for_a_similar_request(call):
     await call("POST", "/lessons", {"about": "a chess clock", "lesson": "Use whole seconds."})
     found = (await call("POST", "/lessons/search", {"about": "track my water"})).json()["lessons"]
     assert found[0] == "Save after every add."
+    assert (await call("POST", "/lessons/forget", {"lesson": found[0]}, "visitor")).status_code == 403
+    await call("POST", "/lessons/forget", {"lesson": found[0]})
+    left = (await call("POST", "/lessons/search", {"about": "track my water"})).json()["lessons"]
+    assert left == ["Use whole seconds."]
+
+
+async def test_a_missed_check_is_named_along_with_what_the_page_showed(call):
+    done = await build(call, GOOD.replace("left = sum(not i[", "left = 7 + sum(not i["))
+    assert done["missed"] == {"check": 0, "shown": "8 left to pack | [ ] Socks"}
 
 
 async def test_on_a_sprite_apps_run_locked_in_but_the_rules_do_not(call, monkeypatch):

@@ -27,7 +27,8 @@ The owner types something like *"Split a dinner bill. I type 'Sam pasta 18.50' a
 2. Claude writes the program.
 3. A save point is made. The program runs on the Sprite, against those tests and some odd input. It must also keep its data between runs, stop when that data is damaged instead of starting from nothing, and touch no file but its own.
 4. If anything fails, the Sprite is restored to the save point. Claude gets the real error and tries again, three times at most.
-5. What it learned from a failure goes into Pinecone and is looked up for the next build that resembles it.
+   Sometimes the test is what's wrong. So when a program misses one, a second Claude works out the answer from the request alone, without seeing the program or its page. Only if it arrives at exactly what the program showed is the test corrected, and the same program runs again. The record says so.
+5. What it learned from a failure goes into Pinecone and is looked up for the next build that resembles it. Deleting the app forgets it.
 
 Every step is recorded, failures too. **How it was built** on an app shows the record, and a try that failed can be run again. Of 20 different requests that Claude answered in testing, from bowling scores to debt payoff, 19 worked on the first try. The other one was House Split. It is on the site, so you can see what went wrong, what Claude learned from it, and run the failed program again yourself.
 

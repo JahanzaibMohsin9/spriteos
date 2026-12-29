@@ -1,12 +1,13 @@
 import asyncio
 import json
 import subprocess
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
 
 import app.builder
+import app.writer
 from app import lend
 from app.builder import SHIPPED, Builder
 from app.machine import RuntimeFailed
@@ -22,6 +23,7 @@ class FakeClaude:
 
     def __init__(self, *programs, signed_in=True):
         self.programs, self.signed_in, self.asked = list(programs), signed_in, []
+        self.reviewed, self.opinion = [], WriterError("nobody to ask")
         self.go_on = asyncio.Event()
         self.go_on.set()
 
@@ -37,7 +39,16 @@ class FakeClaude:
         code = self.programs.pop(0)
         if isinstance(code, Exception):
             raise code
+        if "off by one" in code:
+            return {"code": code}
         return {"code": code} | ({"lesson": "Save after every add."} if failures else {})
+
+
+    async def review(self, request, given, checks):
+        self.reviewed.append(json.loads(json.dumps(checks)))
+        if isinstance(self.opinion, Exception):
+            raise self.opinion
+        return self.opinion
 
 
 @pytest.fixture
@@ -48,17 +59,23 @@ def site(make, monkeypatch):  # noqa: F811
 
         def handle(request):
             path = request.url.path
-            if path in ("/lessons", "/lessons/search", "/builds"):
+            if path in ("/lessons", "/lessons/search", "/lessons/forget", "/builds"):
                 body = json.loads(request.content)
                 seen.append((path, body))
                 if path == "/lessons/search":
                     return httpx.Response(200, json={"lessons": ["Use whole numbers."]})
+                if path == "/lessons/forget":
+                    return httpx.Response(200, json={})
                 if path == "/lessons":
                     return httpx.Response(200, json={})
                 slug, n = body.get("slug") or "water", 2
                 while not body.get("slug") and (computer.home / "apps" / f"{slug}.py").exists():
                     slug, n = f"water-{n}", n + 1
                 (computer.home / "apps" / f"{slug}.py").write_text(body["code"])
+                if "off by one" in body["code"] and body["checks"][0]["shows"] != "35":
+                    return httpx.Response(200, json={
+                        "ok": False, "slug": slug, "passed": ["Opens"], "error": "should show 1 glass",
+                        "missed": {"check": 0, "shown": "Lena in 35 days | 1.50 left"}})
                 if "bad" in body["code"]:
                     (computer.home / "rules.py").write_text("wrecked by the test")
                     return httpx.Response(200, json={"ok": False, "slug": slug,
@@ -106,6 +123,59 @@ async def test_a_failed_try_is_really_rewound_then_fixed_and_remembered(site):
     assert build["learned"] == "Save after every add."
     assert ("/lessons", {"about": "Count my glasses of water",
                          "lesson": "Save after every add."}) in seen
+
+
+def opinion(shows, right=False):
+    return {"test_is_right": right, "shows": shows, "why": "It counted today."}
+
+
+async def test_a_wrong_test_is_corrected_and_the_program_is_left_alone(site):
+    client, computer, claude, seen, _ = site("off by one")
+    claude.opinion = opinion("35")
+    await signed_in(client)
+    await client.post("/api/builds", json={"request": "Count the days to a birthday"})
+    build = await finished(client)
+    first, second = build["tries"]
+    assert build["state"] == "done" and len(claude.asked) == 1 and second["same"]
+    assert first["corrected"] == {"was": "1 glass", "shows": "35", "why": "It counted today."}
+    assert first["rewind"]["verified"] and build["checks"][0]["shows"] == "35"
+    assert claude.reviewed == [PLAN["checks"]]  # and nothing about the program or its page
+    assert (computer.home / "apps" / "water.py").read_text() == "off by one"
+    assert build["learned"] is None and not [p for p, _ in seen if p == "/lessons"]
+    again = await client.post(f"/api/builds/{build['id']}/again", json={"attempt": 0})
+    assert again.status_code == 404  # it would pass now
+
+
+@pytest.mark.parametrize("said", [
+    opinion("36"), opinion("3"), opinion("5"), opinion("1"), opinion(""), opinion("35", right=True),
+    WriterError("gone")])
+async def test_a_test_stands_unless_the_second_opinion_is_what_the_page_showed(site, said):
+    client, _, claude, _, _ = site("off by one", "good")
+    claude.opinion = said
+    await signed_in(client)
+    await client.post("/api/builds", json={"request": "Count the days to a birthday"})
+    build = await finished(client)
+    assert build["state"] == "done" and build["tries"][0]["corrected"] is None
+    assert build["checks"] == PLAN["checks"] and len(claude.asked) == 2
+
+
+async def test_deleting_an_app_forgets_what_building_it_taught(site):
+    client, _, _, seen, builder = site("bad", "good")
+    await signed_in(client)
+    await client.post("/api/builds", json={"request": "Count my glasses of water"})
+    await finished(client)
+    builder._builds.append(builder._builds[0] | {"slug": "other"})
+    await builder.forget("water")
+    assert not [p for p, _ in seen if p == "/lessons/forget"]  # another app taught it too
+    builder._builds.pop()
+    assert (await client.delete("/api/apps/water")).status_code == 200
+    assert ("/lessons/forget", {"lesson": "Save after every add."}) in seen
+
+
+def test_the_days_ahead_are_counted_for_claude():
+    said = app.writer._days_ahead(date(2026, 12, 29))
+    assert "1 January 2027 3," in said and "1 February 2027 34," in said
+    assert said.endswith("1 December 2027 337.")
 
 
 async def test_three_failures_leave_the_computer_as_it_was(site):

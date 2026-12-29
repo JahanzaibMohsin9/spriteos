@@ -144,7 +144,9 @@ function AppCard(
       )}
       {dialog === 'delete' && (
         <Dialog title={`Delete ${app.name}?`} onClose={() => setDialog(null)}>
-          <p className="soft">A save point is made first, so you can rewind to get it back.</p>
+          <p className="soft">A save point is made first, so you can rewind to get it back.
+            {build?.learned && ' What Claude learned from building it is forgotten.'}
+          </p>
           <Problem>{error}</Problem>
           <div className="actions">
             <button className="quiet" onClick={() => setDialog(null)}>

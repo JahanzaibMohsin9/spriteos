@@ -47,6 +47,7 @@ class Memory(Protocol):
     async def recall(self, query: str, private: bool) -> list[dict]: ...
     async def learn(self, lesson: str, about: str) -> None: ...
     async def lessons(self, about: str) -> list[str]: ...
+    async def forget_lesson(self, lesson: str) -> None: ...
 
 
 class BoxDocuments:
@@ -193,6 +194,17 @@ class PineconeMemory:
 
     # What went wrong while building apps, and what fixed it. Kept apart from the documents.
 
+    @staticmethod
+    def _lesson_id(lesson: str) -> str:
+        return hashlib.sha256(lesson.encode()).hexdigest()[:24]
+
+    async def forget_lesson(self, lesson: str) -> None:
+        if await self._exists():
+            await self._gateway.request(
+                "pinecone", "POST", f"/indexes/{self._index}/vectors/delete",
+                purpose="forget a lesson", headers=_PINECONE,
+                json={"namespace": "lessons", "ids": [self._lesson_id(lesson)]})
+
     async def learn(self, lesson: str, about: str) -> None:
         if not await self._exists():
             await self._create_index()
@@ -200,7 +212,7 @@ class PineconeMemory:
             "pinecone", "POST", f"/indexes/{self._index}/vectors/upsert",
             purpose="remember a lesson", headers=_PINECONE,
             json={"namespace": "lessons", "vectors": [{
-                "id": hashlib.sha256(lesson.encode()).hexdigest()[:24],
+                "id": self._lesson_id(lesson),
                 "values": await self._embed(f"{about}\n{lesson}", "passage"),
                 "metadata": {"lesson": lesson},
             }]})
@@ -266,10 +278,15 @@ class LocalMemory:
     def _known(self) -> list[dict]:
         return json.loads(self._lessons.read_text("utf-8")) if self._lessons.exists() else []
 
-    async def learn(self, lesson: str, about: str) -> None:
-        known = [k for k in self._known() if k["lesson"] != lesson]
+    async def forget_lesson(self, lesson: str) -> None:
         self._lessons.parent.mkdir(parents=True, exist_ok=True)
-        self._lessons.write_text(json.dumps([*known, {"lesson": lesson, "about": about}]), "utf-8")
+        self._lessons.write_text(
+            json.dumps([k for k in self._known() if k["lesson"] != lesson]), "utf-8")
+
+    async def learn(self, lesson: str, about: str) -> None:
+        await self.forget_lesson(lesson)
+        self._lessons.write_text(
+            json.dumps([*self._known(), {"lesson": lesson, "about": about}]), "utf-8")
 
     async def lessons(self, about: str) -> list[str]:
         asked = words(about)

@@ -62,6 +62,16 @@ the request is really about.
 """
 
 
+REVIEW = """\
+Before an app was written, somebody planned tests for it. The last test below was not met, and either \
+the app or the test is wrong. You are not told what the app showed. Decide from the request alone \
+what must be on the page after these actions. Sums, dates and counts must be exact. In `shows`, give \
+the correct text in exactly the same form as the last test has it, such as only a number for a \
+number. In `test_is_right`, say whether the last test already has that. If not, `why` is one short \
+plain sentence for the owner about what the test got wrong. Otherwise leave `why` empty. A test that \
+is right but strict is right.
+"""
+
 LETTER = """\
 You draft the reply the owner of a document would send to whoever wrote it. They will read it, change \
 it and send it themselves. Work out what is worth asking for from the document: a right it gives \
@@ -82,6 +92,7 @@ _PLAN = _shape(name=_TEXT, checks={"type": "array", "items": _shape(
     action={"type": "string", "enum": ["add", "toggle", "remove"]}, value=_TEXT, shows=_TEXT)})
 _CODE = _shape(code=_TEXT)
 _LETTER = _shape(text=_TEXT)
+_REVIEW = _shape(shows=_TEXT, test_is_right={"type": "boolean"}, why=_TEXT)
 _FIX = _shape(code=_TEXT, lesson=_TEXT)
 
 
@@ -221,6 +232,12 @@ class Claude:
                          "this one.")
         return await self._ask(RULES, "\n\n".join(parts), _FIX if failures else _CODE)
 
+    async def review(self, request: str, given: dict, checks: list[dict]) -> dict:
+        """A second opinion on the last of these checks, by a Claude that sees neither the program
+        nor what it showed."""
+        return await self._ask(REVIEW, f"{_describe(request, given)}\n\nThe tests, in order:\n"
+                                       f"{json.dumps(checks, indent=1)}", _REVIEW)
+
     async def reply(self, document: dict, wish: str) -> dict:
         return await self._ask(LETTER, _letter_facts(document, wish), _LETTER)
 
@@ -231,9 +248,17 @@ def _letter_facts(document: dict, wish: str) -> str:
             f"<document>\n{document['text']}\n</document>")
 
 
+def _days_ahead(today: date) -> str:
+    """Counting days in one's head goes wrong easily, so the first of each month is given."""
+    firsts = [date(today.year + (today.month + n) // 12, (today.month + n) % 12 + 1, 1)
+              for n in range(12)]
+    return "Days from today to: " + ", ".join(
+        f"1 {first:%B %Y} {(first - today).days}" for first in firsts) + "."
+
+
 def _describe(request: str, given: dict) -> str:
     """The request, with the app to change or the document to work from."""
-    today = f"Today is {date.today():%A %d %B %Y}."
+    today = f"Today is {date.today():%A %d %B %Y}. {_days_ahead(date.today())}"
     if app := given.get("app"):
         return (f"{today} The owner asks for this change to an app:\n{request}\n\nThe app now:\n"
                 f'{app["code"]}\n\nWhat it shows now:\n{json.dumps(app["view"])}')

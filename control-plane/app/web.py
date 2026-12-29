@@ -329,6 +329,7 @@ def create_app(settings: Settings | None = None,
         done = await machine.change("DELETE", f"/apps/{slug}", None,
                                     save_as="Before removing an app")
         machine.note("Removed an app")
+        await builder.forget(slug)
         return done
 
     @app.post("/api/saves", dependencies=OwnerOnly)

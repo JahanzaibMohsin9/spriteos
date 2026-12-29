@@ -149,3 +149,11 @@ async def test_local_mode_records_no_service_calls(call):
     await call("POST", "/ask", {"text": "lease deadline"})
     state = (await call("GET", "/state")).json()
     assert state["calls"] == [] and {s["state"] for s in state["services"]} == {"local"}
+
+
+async def test_a_lesson_is_kept_in_pinecone_and_can_be_forgotten(on_sprite, call):
+    await call("POST", "/lessons", {"about": "a water tracker", "lesson": "Save every add."})
+    found = (await call("POST", "/lessons/search", {"about": "track my water"})).json()
+    assert found["lessons"] == ["Save every add."]
+    assert (await call("POST", "/lessons/forget", {"lesson": "Save every add."})).status_code == 200
+    assert (await call("POST", "/lessons/search", {"about": "water"})).json()["lessons"] == []

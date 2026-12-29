@@ -142,7 +142,7 @@ export interface Build {
   change: boolean
   document: string | null
   public: boolean
-  state: 'planning' | 'writing' | 'testing' | 'rewinding' | 'done' | 'failed'
+  state: 'planning' | 'writing' | 'testing' | 'rewinding' | 'reviewing' | 'done' | 'failed'
   started: number
   finished?: number
   checks: Check[]
@@ -153,6 +153,9 @@ export interface Build {
     passed: string[]
     error: string | null
     rewind: Rewind | null
+    /** The program of the try before, run again because its test was wrong. */
+    same?: boolean
+    corrected?: { was: string; shows: string; why: string } | null
   }[]
   learned: string | null
   error: string | null

@@ -12,6 +12,7 @@ const NOW: Record<Build['state'], string> = {
   writing: 'Claude is writing the program',
   testing: 'The computer is saved. Now it runs the program for real',
   rewinding: 'That failed, so the computer is going back',
+  reviewing: 'A second Claude is checking the test itself',
   done: '',
   failed: '',
 }
@@ -105,7 +106,10 @@ export function BuildLog({ build, local }: { build: Build; local: boolean }) {
           return (
             <li key={i} data-kind={t.error ? 'bad' : running ? 'now' : 'good'}>
               <b>
-                {build.tries.length > 1 ? `Try ${i + 1}: wrote` : 'Wrote'} {plural(t.lines, 'line')} in {Math.round(t.write_s)} s
+                {build.tries.length > 1 && `Try ${i + 1}: `}
+                {t.same
+                  ? 'the same program again'
+                  : `${build.tries.length > 1 ? 'wrote' : 'Wrote'} ${plural(t.lines, 'line')} in ${Math.round(t.write_s)} s`}
                 {t.error ? ', and it failed' : running ? '' : ', and it passed every test'}
               </b>
               {t.error && <code>{t.error}</code>}
@@ -115,7 +119,14 @@ export function BuildLog({ build, local }: { build: Build; local: boolean }) {
                   {t.rewind.files} files match the save point.
                 </span>
               )}
-              {t.error && i < (build.replays ?? 0) && (
+              {t.corrected && (
+                <span>
+                  <b>The test was wrong, not the program.</b> {t.corrected.why} A second Claude,
+                  which saw neither the program nor its page, worked out “{t.corrected.shows}”
+                  instead of “{t.corrected.was}”. That is what the program had shown.
+                </span>
+              )}
+              {t.error && !t.corrected && i < (build.replays ?? 0) && (
                 <Again build={build} attempt={i} local={local} />
               )}
               {!t.error && !running && (
@@ -247,6 +258,13 @@ export function Composer(props: { app?: MiniApp; doc?: Doc; onDone?: () => void 
   )
 }
 
+function howItWent({ tries }: Build) {
+  const wrote = tries.filter((t) => !t.same).length
+  const corrected = tries.some((t) => t.corrected) ? '. Its test was wrong, and was corrected' : ''
+  if (wrote === 1) return `Worked the first time${corrected}`
+  return `Worked on try ${wrote}. ${plural(wrote - 1, 'failure')} rewound${corrected}`
+}
+
 /** On the front page: programs Claude wrote here, and the record of how that went. */
 export function WrittenHere({ state }: { state: State }) {
   const [open, setOpen] = useState<Build | null>(null)
@@ -265,11 +283,7 @@ export function WrittenHere({ state }: { state: State }) {
               {b.name}
             </button>
             <span>
-              {b.tries.length === 1
-                ? 'Worked the first time'
-                : `Worked on try ${b.tries.length}. ${
-                    b.tries.length === 2 ? 'One failure' : 'Two failures'
-                  } rewound`}
+              {howItWent(b)}
             </span>
           </li>
         ))}

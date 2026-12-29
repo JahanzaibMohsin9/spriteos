@@ -55,6 +55,7 @@ class Trial:
     def __init__(self, path) -> None:
         self.path, self.data = path, path.with_suffix(".json")
         self.passed: list[str] = []
+        self.missed: dict | None = None  # the planned check that was not met, and the page then
 
     async def show(self) -> dict:
         return home.as_view(await home.run(self.path))
@@ -79,7 +80,7 @@ class Trial:
         nothing_lost()
         self.passed.append("Opens")
         only_added = True
-        for check in checks:
+        for number, check in enumerate(checks):
             what = f"{check.action} {check.value!r}"
             no_such_row = check.action != "add" and not (
                 check.value.isdigit() and int(check.value) < len(view["rows"]))
@@ -94,6 +95,7 @@ class Trial:
             if only_added:
                 nothing_lost()
             if check.shows and _squash(check.shows) not in _squash(_on_screen(view)):
+                self.missed = {"check": number, "shown": _on_screen(view)}
                 raise ProgramError(f"{what} should show {check.shows!r}, but the page shows "
                                    f"{_on_screen(view)[:300]!r}")
             self.passed.append(f"{what} shows {check.shows!r}" if check.shows else what)
@@ -145,6 +147,6 @@ async def build(new: Build) -> dict:
     except TimeoutError:
         return found | {"ok": False, "error": f"the tests took longer than {_WHOLE_TEST_S} seconds"}
     except ProgramError as exc:
-        return found | {"ok": False, "error": str(exc)}
+        return found | {"ok": False, "error": str(exc), "missed": trial.missed}
     finally:
         home.testing.discard(path.stem)

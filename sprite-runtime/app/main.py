@@ -286,6 +286,16 @@ async def learn(new: Lesson, _: Owner) -> dict:
     return {"learned": new.lesson}
 
 
+class Forget(BaseModel):
+    lesson: str = Field(min_length=1, max_length=400)
+
+
+@app.post("/lessons/forget")
+async def forget_lesson(body: Forget, _: Owner) -> dict:
+    await runtime.memory.forget_lesson(body.lesson)
+    return {"forgotten": body.lesson}
+
+
 @app.post("/lessons/search")
 async def lessons(body: About, _: Owner) -> dict:
     return {"lessons": await runtime.memory.lessons(body.about)}

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import secrets
 import time
 from pathlib import Path
@@ -19,8 +20,9 @@ from .writer import WriterError
 log = logging.getLogger(__name__)
 SHIPPED = Path(__file__).with_name("shipped")
 TRIES = 3
+CORRECTIONS = 2
 _KEEP = 30
-_BUSY = ("planning", "writing", "testing", "rewinding")
+_BUSY = ("planning", "writing", "testing", "rewinding", "reviewing")
 
 
 class Writer(Protocol):
@@ -28,11 +30,19 @@ class Writer(Protocol):
     async def plan(self, request: str, given: dict) -> dict: ...
     async def write(self, request: str, given: dict, plan: dict, lessons: list[str],
                     failures: list[dict]) -> dict: ...
+    async def review(self, request: str, given: dict, checks: list[dict]) -> dict: ...
     async def reply(self, document: dict, wish: str) -> dict: ...
 
 
 def _digest(code: str) -> str:
     return hashlib.sha256(code.encode()).hexdigest()
+
+
+def _is_on(page: str, text: str) -> bool:
+    """Is this text on the page as a whole, so that 5 is not found in 35 or in 5.50?"""
+    page, text = (" ".join(t.lower().split()) for t in (page, text))
+    return bool(text) and re.search(
+        rf"(?<!\w)(?<!\d[.,]){re.escape(text)}(?!\w)(?![.,]\d)", page) is not None
 
 
 class Builder:
@@ -140,16 +150,18 @@ class Builder:
         build.update(name=plan["name"], checks=plan["checks"])
 
         failures: list[dict] = []
-        lesson = None
+        codes: list[str] = []  # of each try that failed, empty where the test was what was wrong
+        lesson, again = None, False
         while len(failures) < TRIES:
-            self._set(build, "writing")
             await machine.stay_awake(600)
             started = time.time()
-            wrote = await self.writer.write(request, given, plan, build["lessons"], failures)
-            lesson = wrote.get("lesson") or lesson
+            if not again:
+                self._set(build, "writing")
+                wrote = await self.writer.write(request, given, plan, build["lessons"], failures)
+                lesson = wrote.get("lesson") or lesson
             attempt = {"lines": wrote["code"].count("\n") + 1,
                        "write_s": round(time.time() - started, 1),
-                       "passed": [], "error": None, "rewind": None}
+                       "passed": [], "error": None, "rewind": None, "same": again}
             build["tries"].append(attempt)
 
             def step(state: str, save: str, attempt=attempt) -> None:
@@ -168,10 +180,42 @@ class Builder:
                 return
             machine.note("Undid a build that failed its test", save=build["save"],
                          ms=attempt["rewind"]["total_ms"])
-            failures.append({"code": wrote["code"], "error": result["error"]})
-            self._keep_failed(build["id"], [f["code"] for f in failures])
+            attempt["corrected"] = await self._second_opinion(build, given, result.get("missed"))
+            again = attempt["corrected"] is not None
+            codes.append("" if again else wrote["code"])
+            self._keep_failed(build["id"], codes)
+            if not again:
+                failures.append({"code": wrote["code"], "error": result["error"]})
         self._set(build, "failed", error=f"It still failed after {TRIES} tries. "
                                          "Nothing on the computer has changed.")
+
+    async def _second_opinion(self, build: dict, given: dict, missed: dict | None) -> dict | None:
+        """The test may be what is wrong. It is only corrected when a Claude that has seen neither
+        the program nor its page works out, by itself, exactly what the program showed."""
+        if not missed or sum(bool(t.get("corrected")) for t in build["tries"]) >= CORRECTIONS:
+            return None
+        self._set(build, "reviewing")
+        check = build["checks"][missed["check"]]
+        try:
+            said = await self.writer.review(
+                build["request"], given, build["checks"][:missed["check"] + 1])
+        except WriterError:
+            log.exception("no second opinion, so the test stands")
+            return None
+        shows = " ".join(said["shows"].split())[:120]
+        if said["test_is_right"] or not _is_on(missed["shown"], shows):
+            return None
+        was, check["shows"] = check["shows"], shows
+        return {"was": was, "shows": shows, "why": " ".join(said["why"].split())[:300]}
+
+    async def forget(self, slug: str) -> None:
+        """An app that is deleted takes what its builds taught along, unless another taught it too."""
+        gone = {b["learned"] for b in self._builds if b["slug"] == slug and b["learned"]}
+        for lesson in gone - {b["learned"] for b in self._builds if b["slug"] != slug}:
+            try:
+                await self._machine.ask("POST", "/lessons/forget", {"lesson": lesson}, "owner")
+            except RuntimeFailed:
+                log.exception("a lesson could not be forgotten")
 
     async def let_loose(self, misfit: str, on_sprite: bool) -> dict:
         """Try a program that was written to misbehave, and go back whatever it did."""
@@ -191,7 +235,8 @@ class Builder:
         the one it wrote then."""
         build = next((b for b in self.seen_by(owner) if b["id"] == build_id), None)
         codes = Machine._read(self._failed / f"{build['id']}.json", []) if build else []
-        if not build or build.get("change") or not 0 <= attempt < len(codes):
+        if not build or build.get("change") or not 0 <= attempt < len(codes) \
+                or not codes[attempt]:
             raise RuntimeFailed(404, "That try was not kept.")
         if self.busy:
             raise RuntimeFailed(409, "Claude is building something right now. Try again later.")

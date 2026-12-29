@@ -87,6 +87,11 @@ class Cloud:
             for vector in body["vectors"]:
                 self.vectors[vector["id"]] = vector | {"space": body.get("namespace", "")}
             return httpx.Response(200, json={"upsertedCount": len(body["vectors"])})
+        if path.endswith("/vectors/delete"):
+            for ident in body["ids"]:
+                assert self.vectors[ident]["space"] == body["namespace"]
+                del self.vectors[ident]
+            return httpx.Response(200, json={})
         if path.endswith("/query"):
             wanted = body.get("filter", {}).get("example", {}).get("$eq")
             matches = [
