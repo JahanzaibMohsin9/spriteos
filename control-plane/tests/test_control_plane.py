@@ -413,3 +413,15 @@ async def test_the_list_of_calls_survives_a_rewind_and_hides_which_files(make):
     assert machine.calls([call], owner=True) == [call]
     assert machine.calls([], owner=True) == [call]
     assert machine.calls([], owner=False)[0]["path"] == "/2.0/files/…/content"
+
+
+async def test_it_counts_how_often_it_was_broken_and_came_back(make):
+    client, _, machine = make()
+    machine.note("A rogue program ran")  # from before there was a count
+    machine.note("Rewound after the rogue program", ms=3000)
+    await client.post("/api/demo/break")
+    seen = (await client.get("/api/state")).json()["record"]
+    assert (seen["broken"], seen["back"], seen["ms"]) == (2, 1, [3000])
+    await client.post("/api/demo/rewind")
+    seen = (await client.get("/api/state")).json()["record"]
+    assert (seen["broken"], seen["back"], len(seen["ms"])) == (2, 2, 2)

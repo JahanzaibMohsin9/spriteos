@@ -297,6 +297,47 @@ input[type='radio'] {
   font-size: 1.125rem;
   text-wrap: pretty;
 }
+.record {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px 40px;
+  margin-top: 26px;
+}
+.record div {
+  display: grid;
+}
+.record dt {
+  order: 1;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.record dd {
+  margin: 0;
+  font-size: 2rem;
+  font-stretch: 120%;
+  font-weight: 560;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+@media (min-width: 1000px) {
+  .home > .lead:has(.record) {
+    display: grid;
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    column-gap: 56px;
+    max-width: none;
+  }
+  .lead:has(.record) > :not(.record) {
+    grid-column: 1;
+  }
+  .record {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: end;
+    margin: 0 0 6px;
+  }
+}
 .desk {
   display: grid;
   grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);

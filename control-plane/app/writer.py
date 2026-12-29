@@ -19,6 +19,7 @@ from pathlib import Path
 
 LENDER_GONE_S = 45
 THINKING_S = 290
+ANSWER_S = 150
 
 RULES = """\
 You write tiny personal apps for SpriteOS. An app is ONE Python 3 file using only the standard \
@@ -187,11 +188,13 @@ class Claude:
         args = claude_args(self._model, self._effort, rules, shape)
         if self._lent and self._lent.here():
             return await self._lent.ask({"args": args, "text": request}, 300)
-        try:
-            done = await asyncio.to_thread(self._run, args, request, 240)
-        except subprocess.TimeoutExpired as exc:
-            raise WriterError("Claude took longer than four minutes.") from exc
-        return read_answer(done.stdout, done.stderr)
+        for _ in range(2):  # an answer that hangs is usually a dropped connection
+            try:
+                done = await asyncio.to_thread(self._run, args, request, ANSWER_S)
+            except subprocess.TimeoutExpired:
+                continue
+            return read_answer(done.stdout, done.stderr)
+        raise WriterError("Claude did not answer in time, twice in a row.")
 
     async def plan(self, request: str, given: dict) -> dict:
         state = "app as it is now, with the owner's data" if given.get("app") else "new app"

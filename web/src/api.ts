@@ -163,6 +163,8 @@ export interface State {
   now: number
   activity: { at: string; what: string; ms?: number; keys_found?: number | null }[]
   builds: Build[]
+  /** How often the demo broke this computer, how often it came back, and the latest times. */
+  record: { broken: number; back: number; ms: number[] }
   can_build: boolean
   daily: { at: number; documents: number; soon: number } | null
   computer: Computer | null

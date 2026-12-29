@@ -172,6 +172,22 @@ async def test_visitors_never_see_a_lesson_from_a_private_build(site):
     assert builder.seen_by(owner=True) == [b | {"replays": 0} for b in builds]
 
 
+async def test_an_answer_that_hangs_is_asked_for_once_more(monkeypatch):
+    asked = []
+
+    def hangs(self, args, text, seconds):
+        asked.append(text)
+        if len(asked) == 1 or text == "always":
+            raise subprocess.TimeoutExpired("claude", seconds)
+        return subprocess.CompletedProcess(args, 0, json.dumps({"structured_output": {"text": "hi"}}))
+    monkeypatch.setattr(Claude, "_run", hangs)
+    claude = Claude("opus", "medium")
+    assert await claude._ask("", "once", {}) == {"text": "hi"} and len(asked) == 2
+    with pytest.raises(WriterError, match="twice"):
+        await claude._ask("", "always", {})
+    assert len(asked) == 4
+
+
 async def test_who_may_build_and_when(site):
     client, _, claude, _, _ = site(WriterError("Claude did not answer: limit reached"))
     body = {"request": "Count my glasses of water"}

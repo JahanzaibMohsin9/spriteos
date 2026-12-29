@@ -47,6 +47,7 @@ class Machine:
         self._rehearsing = settings.data / "rehearsing.json"
         self._activity = settings.data / "activity.json"
         self._demo_file = settings.data / "demo.json"
+        self._record = settings.data / "record.json"
         self._listed: tuple[float, list[dict]] | None = None
         self.last_play = 0.0  # when a visitor last had the computer rewound
         self.demo: dict = self._read(self._demo_file, {"phase": "idle"})
@@ -97,6 +98,24 @@ class Machine:
         entries = self._read(self._activity, [])
         entries.insert(0, {"at": datetime.now(UTC).isoformat(), "what": what, **more})
         self._activity.write_text(json.dumps(entries[:100]), "utf-8")
+
+    def record(self) -> dict:
+        """How often the demo broke this computer, how often it came back, and the last times."""
+        if kept := self._read(self._record, None):
+            return kept
+        past = self._read(self._activity, [])  # it began before anybody counted
+        times = [e["ms"] for e in past if e["what"] == "Rewound after the rogue program"][::-1]
+        return {"broken": max(len(times), sum(e["what"] == "A rogue program ran" for e in past)),
+                "back": len(times), "ms": times[-50:]}
+
+    def _count(self, ms: int | None = None) -> None:
+        now = self.record()
+        if ms is None:
+            now["broken"] += 1
+        else:
+            now["back"] += 1
+            now["ms"] = [*now["ms"], ms][-50:]
+        self._record.write_text(json.dumps(now), "utf-8")
 
     def activity(self) -> list[dict]:
         return self._read(self._activity, [])[:30]
@@ -338,6 +357,7 @@ class Machine:
             report = await self.ask("POST", "/rogue", {"kind": kind}, role="owner")
             report["changes"] = changes.compare(
                 self._copy(save_id), await self.ask("GET", "/files", role="owner"))
+            self._count()
             self.note("A rogue program ran", keys_found=report["keys_found"])
             return self._set_demo(
                 phase="broken", save=save_id, report=report,
@@ -368,6 +388,7 @@ class Machine:
             if self._timer and self._timer is not asyncio.current_task():
                 self._timer.cancel()
             self.last_play = time.time()
+            self._count(result["total_ms"])
             self.note("Rewound after the rogue program", save=save_id, ms=result["total_ms"])
             return self._set_demo(phase="done", save=save_id, report=report, result=result,
                                   finished_at=time.time())

@@ -144,7 +144,7 @@ def create_app(settings: Settings | None = None,
     @app.get("/api/state")
     async def state(who: Who) -> dict:
         found = {"role": who, "sign_in": sessions.enabled, "demo": machine.demo_for(who == "owner"),
-                 "now": time.time(),
+                 "now": time.time(), "record": machine.record(),
                  "activity": machine.activity(), "builds": builder.seen_by(who == "owner"),
                  "can_build": who == "owner" and await builder.writer.ready(),
                  "daily": daily.seen_by(who), "computer": None, "saves": [], "problem": None}

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { api, type Answer, type Finding, type State } from './api'
 import { WrittenHere } from './Builds'
-import { clockOf, dayOf, daysUntil, longDay, plural, sentence, shortDate, title } from './format'
+import { clockOf, dayOf, daysUntil, longDay, plural, seconds, sentence, shortDate, title } from './format'
 import { Example, Problem, useAction } from './ui'
 
 function Due({ due }: { due: string | null }) {
@@ -137,6 +137,31 @@ function Start({ refresh }: { refresh: () => Promise<void> }) {
   )
 }
 
+/** Counted by the control plane, which is not part of what breaks. */
+function Record({ state }: { state: State }) {
+  const { broken, back, ms } = state.record
+  if (!broken) return null
+  const middle = [...ms].sort((a, b) => a - b)[Math.floor(ms.length / 2)]
+  return (
+    <dl className="record">
+      <div>
+        <dt>{broken === 1 ? 'time' : 'times'} broken</dt>
+        <dd>{broken}</dd>
+      </div>
+      <div>
+        <dt>{back === 1 ? 'time' : 'times'} back</dt>
+        <dd>{back}</dd>
+      </div>
+      {middle != null && (
+        <div>
+          <dt>usual rewind</dt>
+          <dd>{seconds(middle)}</dd>
+        </div>
+      )}
+    </dl>
+  )
+}
+
 export function Home({ state, refresh }: { state: State; refresh: () => Promise<void> }) {
   const { role, computer, demo } = state
   const findings = computer?.findings ?? []
@@ -155,6 +180,7 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
             it and choose a disaster. The damage is real, and the whole computer comes back in
             seconds.
           </p>
+          <Record state={state} />
         </div>
       ) : (
         <div className="lead">
