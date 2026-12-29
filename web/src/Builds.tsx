@@ -240,7 +240,7 @@ export function CurrentBuild({ state }: { state: State }) {
       <header>
         <h2>
           {isBusy(build)
-            ? `Building ${name}`
+            ? `${build.change ? 'Changing' : 'Building'} ${name}`
             : build.state === 'done'
               ? `${build.name} is ready`
               : `${build.name ?? 'That'} did not work out`}

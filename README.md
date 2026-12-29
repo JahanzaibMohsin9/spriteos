@@ -51,10 +51,12 @@ Then open <http://localhost:5173>. Local mode needs no accounts: documents are f
 
 ```bash
 cd sprite-runtime && uv run pytest     # apps, rogue program, Box and Pinecone against strict fakes
-cd control-plane && uv run pytest      # sign-in, limits, save points, automatic rewind
+cd control-plane && uv run pytest      # sign-in, limits, save points, automatic rewind, app builder
 python scripts/judge_verify.py         # breaks and rewinds a running copy, from the outside
 python scripts/judge_verify.py https://spriteos-control-cap6l.sprites.app
 ```
+
+`sprite-runtime/tests/lock_on_sprite.py` runs eight hostile apps against the lock on a real Sprite. One tries the connectors, one tries to rewrite the runtime, one never ends.
 
 ## Deploy it
 
@@ -67,7 +69,7 @@ flyctl sprites exec -s spriteos-control --tty -- bash /home/sprite/spriteos-cp/s
 To build apps, sign Claude Code in on the control Sprite. It uses your Claude plan, and no API key is involved:
 
 ```bash
-flyctl sprites exec -s spriteos-control --tty -- bash -lc "claude auth login"
+flyctl sprites exec -s spriteos-control --tty -- claude auth login
 ```
 
 Until you set the owner key, the site is view-only for everyone. See [docs/SECURITY.md](docs/SECURITY.md) for what is protected and what is not.
