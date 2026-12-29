@@ -92,6 +92,11 @@ class Limiter:
         self._count, self._per_s = count, per_s
         self._seen: dict[str, deque[float]] = defaultdict(deque)
 
+    def full(self, key: str = "") -> bool:
+        """Whether one more would be too many. Looking does not count."""
+        now = time.monotonic()
+        return sum(now - then <= self._per_s for then in self._seen.get(key, ())) >= self._count
+
     def allow(self, key: str = "") -> bool:
         now = time.monotonic()
         if len(self._seen) > 5000:

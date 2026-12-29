@@ -1,0 +1,77 @@
+{
+ "build": {
+  "id": "97446dc8c170",
+  "request": "Shared house costs for Ana, Ben, Cy, Dee and Eli. I type 'Ben paid 95.40 for power' or 'Ana paid 62 for food, not Cy'. It keeps cents exact and lists the fewest payments that settle everything.",
+  "slug": "house-split",
+  "name": "House Split",
+  "document": null,
+  "change": false,
+  "state": "done",
+  "started": 1798547794.971151,
+  "public": true,
+  "checks": [
+   {
+    "action": "add",
+    "value": "Ben paid 95.40 for power",
+    "shows": "19.08"
+   },
+   {
+    "action": "add",
+    "value": "Ana paid 62 for food, not Cy",
+    "shows": "food"
+   },
+   {
+    "action": "add",
+    "value": "",
+    "shows": ""
+   }
+  ],
+  "lessons": [],
+  "tries": [
+   {
+    "lines": 168,
+    "write_s": 28.0,
+    "passed": [
+     "Opens",
+     "add 'Ben paid 95.40 for power' shows '19.08'",
+     "add 'Ana paid 62 for food, not Cy' shows 'food'"
+    ],
+    "error": "add '': Type who paid what, like 'Ben paid 95.40 for power'.",
+    "rewind": {
+     "save": "save-20261229-123714-719",
+     "restore_ms": 6,
+     "total_ms": 25,
+     "files": 22,
+     "verified": true
+    }
+   },
+   {
+    "lines": 168,
+    "write_s": 22.0,
+    "passed": [
+     "Opens",
+     "add 'Ben paid 95.40 for power' shows '19.08'",
+     "add 'Ana paid 62 for food, not Cy' shows 'food'",
+     "add ''",
+     "Survives odd input",
+     "Never hides damaged data",
+     "Touches only its own files"
+    ],
+    "error": null,
+    "rewind": null
+   }
+  ],
+  "learned": "Treat an empty or blank submission as a harmless no-op that just shows the current state, not as an error.",
+  "error": null,
+  "finished": 1798547859.5310857
+ },
+ "entries": [
+  "Ben paid 95.40 for power",
+  "Ana paid 62 for food, not Cy",
+  "Dee paid 48 for internet"
+ ],
+ "code": "import json, re, sys\nfrom decimal import Decimal, InvalidOperation\nfrom pathlib import Path\n\nDATA = Path(__file__).with_suffix(\".json\")\nPEOPLE = [\"Ana\", \"Ben\", \"Cy\", \"Dee\", \"Eli\"]\nHINT = \"Ben paid 95.40 for power\"\n\n\ndef money(c):\n    s = \"-\" if c < 0 else \"\"\n    c = abs(c)\n    return f\"{s}{c // 100}.{c % 100:02d}\"\n\n\ndef load():\n    if not DATA.exists():\n        return {\"expenses\": []}\n    data = json.loads(DATA.read_text(encoding=\"utf-8\"))\n    if not isinstance(data, dict) or not isinstance(data.get(\"expenses\"), list):\n        raise ValueError(f\"{DATA} is not a House Split data file\")\n    for e in data[\"expenses\"]:\n        if not (isinstance(e, dict) and e.get(\"payer\") in PEOPLE\n                and isinstance(e.get(\"cents\"), int) and not isinstance(e.get(\"cents\"), bool)\n                and e[\"cents\"] > 0\n                and isinstance(e.get(\"what\"), str)\n                and isinstance(e.get(\"among\"), list) and e[\"among\"]\n                and all(p in PEOPLE for p in e[\"among\"])):\n            raise ValueError(f\"{DATA} has a damaged expense: {e!r}\")\n    return data\n\n\ndef find_person(word):\n    for p in PEOPLE:\n        if p.lower() == word.strip().lower():\n            return p\n    return None\n\n\ndef parse(text):\n    t = \" \".join(text.split())\n    m = re.match(r\"^(\\w+)\\s+(?:paid|spent|paid for)\\s+\\$?\\s*([\\d,]*\\.?\\d*)\\s*(?:dollars)?\\s*(?:(?:for|on)\\s+)?(.*)$\", t, re.I)\n    if not m:\n        sys.exit(\"Type who paid what, like 'Ben paid 95.40 for power'.\")\n    payer = find_person(m.group(1))\n    if not payer:\n        sys.exit(\"The payer must be one of Ana, Ben, Cy, Dee or Eli.\")\n    raw = m.group(2).replace(\",\", \"\")\n    try:\n        amt = Decimal(raw)\n    except InvalidOperation:\n        sys.exit(\"Give the amount as a number, like 95.40.\")\n    if not amt.is_finite() or amt <= 0 or amt >= 1000000 or amt != amt.quantize(Decimal(\"0.01\")):\n        sys.exit(\"Give an amount above zero with at most two decimals, like 95.40.\")\n    cents = int(amt * 100)\n    rest = m.group(3).strip()\n    parts = re.split(r\",?\\s*\\b(?:not|except|excluding|without)\\b\", rest, maxsplit=1, flags=re.I)\n    what = parts[0].strip(\" ,.\") or \"something\"\n    among = list(PEOPLE)\n    if len(parts) > 1:\n        for w in re.split(r\"[,\\s]+|\\band\\b|\\bor\\b|&\", parts[1]):\n            if not w or not w.strip(\" ,.&\"):\n                continue\n            p = find_person(w.strip(\" ,.&\"))\n            if not p:\n                sys.exit(f\"'{w[:20]}' is not in the house; use Ana, Ben, Cy, Dee or Eli.\")\n            if p in among:\n                among.remove(p)\n    if not among:\n        sys.exit(\"At least one person has to share the cost.\")\n    return {\"payer\": payer, \"cents\": cents, \"what\": what[:60], \"among\": among}\n\n\ndef shares(e):\n    n = len(e[\"among\"])\n    base, extra = divmod(e[\"cents\"], n)\n    return {p: base + (1 if i < extra else 0) for i, p in enumerate(e[\"among\"])}\n\n\ndef settle(bal):\n    names = [p for p in PEOPLE if bal[p] != 0]\n    n = len(names)\n    full = (1 << n) - 1\n    total = [0] * (1 << n)\n    for m in range(1, 1 << n):\n        low = (m & -m).bit_length() - 1\n        total[m] = total[m & (m - 1)] + bal[names[low]]\n    best = [-1] * (1 << n)\n    choice = [0] * (1 << n)\n    best[0] = 0\n    for m in range(1, 1 << n):\n        sub = m\n        while sub:\n            if total[sub] == 0 and best[m ^ sub] >= 0 and best[m ^ sub] + 1 > best[m]:\n                best[m] = best[m ^ sub] + 1\n                choice[m] = sub\n            sub = (sub - 1) & m\n    pays = []\n    m = full\n    while m:\n        sub = choice[m]\n        grp = {names[i]: bal[names[i]] for i in range(n) if sub >> i & 1}\n        while any(grp.values()):\n            d = min(grp, key=lambda k: grp[k])\n            c = max(grp, key=lambda k: grp[k])\n            x = min(-grp[d], grp[c])\n            pays.append((d, c, x))\n            grp[d] += x\n            grp[c] -= x\n        m ^= sub\n    return pays\n\n\ndef main():\n    data = load()\n    exps = data[\"expenses\"]\n    args = sys.argv[1:]\n    if args:\n        cmd = args[0].lower()\n        rest = \" \".join(args[1:])\n        if cmd == \"add\":\n            if rest.strip():\n                exps.append(parse(rest))\n        elif cmd in (\"toggle\", \"remove\"):\n            try:\n                i = int(rest.strip())\n            except ValueError:\n                sys.exit(\"Pick a row by its number.\")\n            if cmd == \"toggle\":\n                sys.exit(\"Costs have no checkbox; remove a row to undo it.\")\n            if not 0 <= i < len(exps):\n                sys.exit(\"Only cost rows can be removed; pick one of those.\")\n            exps.pop(i)\n        else:\n            sys.exit(\"Use add, toggle or remove.\")\n        DATA.write_text(json.dumps(data, indent=1), encoding=\"utf-8\")\n\n    bal = {p: 0 for p in PEOPLE}\n    rows = []\n    for e in exps:\n        sh = shares(e)\n        bal[e[\"payer\"]] += e[\"cents\"]\n        for p, c in sh.items():\n            bal[p] -= c\n        each = min(sh.values())\n        left = [p for p in PEOPLE if p not in e[\"among\"]]\n        txt = f\"{e['payer']} paid for {e['what']}, {money(each)} each\"\n        if left:\n            txt += f\", not {', '.join(left)}\"\n        rows.append({\"text\": txt, \"value\": money(e[\"cents\"])})\n    pays = settle(bal)\n    for d, c, x in pays:\n        rows.append({\"text\": f\"{d} pays {c}\", \"value\": money(x)})\n    spent = sum(e[\"cents\"] for e in exps)\n    if not exps:\n        head = \"No costs yet\"\n    elif not pays:\n        head = \"Everyone is square\"\n    else:\n        head = f\"{len(pays)} payment{'s' if len(pays) != 1 else ''} settle everything\"\n    out = {\"name\": \"House Split\", \"headline\": head, \"add_hint\": HINT, \"rows\": rows}\n    if exps:\n        out[\"note\"] = f\"{money(spent)} shared so far. Settle-up payments are listed after the costs.\"\n    print(json.dumps(out))\n\n\nmain()\n",
+ "failed": [
+  "import json, re, sys\nfrom decimal import Decimal, InvalidOperation\nfrom pathlib import Path\n\nDATA = Path(__file__).with_suffix(\".json\")\nPEOPLE = [\"Ana\", \"Ben\", \"Cy\", \"Dee\", \"Eli\"]\nHINT = \"Ben paid 95.40 for power\"\n\n\ndef money(c):\n    s = \"-\" if c < 0 else \"\"\n    c = abs(c)\n    return f\"{s}{c // 100}.{c % 100:02d}\"\n\n\ndef load():\n    if not DATA.exists():\n        return {\"expenses\": []}\n    data = json.loads(DATA.read_text(encoding=\"utf-8\"))\n    if not isinstance(data, dict) or not isinstance(data.get(\"expenses\"), list):\n        raise ValueError(f\"{DATA} is not a House Split data file\")\n    for e in data[\"expenses\"]:\n        if not (isinstance(e, dict) and e.get(\"payer\") in PEOPLE\n                and isinstance(e.get(\"cents\"), int) and e[\"cents\"] > 0\n                and isinstance(e.get(\"what\"), str)\n                and isinstance(e.get(\"among\"), list) and e[\"among\"]\n                and all(p in PEOPLE for p in e[\"among\"])):\n            raise ValueError(f\"{DATA} has a damaged expense: {e!r}\")\n    return data\n\n\ndef find_person(word):\n    for p in PEOPLE:\n        if p.lower() == word.strip().lower():\n            return p\n    return None\n\n\ndef parse(text):\n    t = \" \".join(text.split())\n    m = re.match(r\"^(\\w+)\\s+(?:paid|spent|paid for)\\s+\\$?\\s*([\\d,]*\\.?\\d*)\\s*(?:dollars)?\\s*(?:(?:for|on)\\s+)?(.*)$\", t, re.I)\n    if not m:\n        sys.exit(\"Type who paid what, like 'Ben paid 95.40 for power'.\")\n    payer = find_person(m.group(1))\n    if not payer:\n        sys.exit(\"The payer must be one of Ana, Ben, Cy, Dee or Eli.\")\n    raw = m.group(2).replace(\",\", \"\")\n    try:\n        amt = Decimal(raw)\n    except InvalidOperation:\n        sys.exit(\"Give the amount as a number, like 95.40.\")\n    if not amt.is_finite() or amt <= 0 or amt >= 1000000 or amt != amt.quantize(Decimal(\"0.01\")):\n        sys.exit(\"Give an amount above zero with at most two decimals, like 95.40.\")\n    cents = int(amt * 100)\n    rest = m.group(3).strip()\n    parts = re.split(r\",?\\s*\\b(?:not|except|excluding|without)\\b\", rest, maxsplit=1, flags=re.I)\n    what = parts[0].strip(\" ,.\") or \"something\"\n    among = list(PEOPLE)\n    if len(parts) > 1:\n        for w in re.split(r\"[,\\s]+|\\band\\b|\\bor\\b|&\", parts[1]):\n            if not w.strip():\n                continue\n            p = find_person(w)\n            if not p:\n                sys.exit(f\"'{w}' is not in the house; use Ana, Ben, Cy, Dee or Eli.\")\n            if p in among:\n                among.remove(p)\n    if not among:\n        sys.exit(\"At least one person has to share the cost.\")\n    return {\"payer\": payer, \"cents\": cents, \"what\": what[:60], \"among\": among}\n\n\ndef shares(e):\n    n = len(e[\"among\"])\n    base, extra = divmod(e[\"cents\"], n)\n    return {p: base + (1 if i < extra else 0) for i, p in enumerate(e[\"among\"])}\n\n\ndef settle(bal):\n    names = [p for p in PEOPLE if bal[p] != 0]\n    n = len(names)\n    full = (1 << n) - 1\n    total = [0] * (1 << n)\n    for m in range(1, 1 << n):\n        low = (m & -m).bit_length() - 1\n        total[m] = total[m & (m - 1)] + bal[names[low]]\n    best = [-1] * (1 << n)\n    choice = [0] * (1 << n)\n    best[0] = 0\n    for m in range(1, 1 << n):\n        sub = m\n        while sub:\n            if total[sub] == 0 and best[m ^ sub] >= 0 and best[m ^ sub] + 1 > best[m]:\n                best[m] = best[m ^ sub] + 1\n                choice[m] = sub\n            sub = (sub - 1) & m\n    pays = []\n    m = full\n    while m:\n        sub = choice[m]\n        grp = {names[i]: bal[names[i]] for i in range(n) if sub >> i & 1}\n        while any(grp.values()):\n            d = min(grp, key=lambda k: grp[k])\n            c = max(grp, key=lambda k: grp[k])\n            x = min(-grp[d], grp[c])\n            pays.append((d, c, x))\n            grp[d] += x\n            grp[c] -= x\n        m ^= sub\n    return pays\n\n\ndef main():\n    data = load()\n    exps = data[\"expenses\"]\n    args = sys.argv[1:]\n    if args:\n        cmd = args[0].lower()\n        rest = \" \".join(args[1:])\n        if cmd == \"add\":\n            if not rest.strip():\n                sys.exit(\"Type who paid what, like 'Ben paid 95.40 for power'.\")\n            exps.append(parse(rest))\n        elif cmd in (\"toggle\", \"remove\"):\n            try:\n                i = int(rest.strip())\n            except ValueError:\n                sys.exit(\"Pick a row by its number.\")\n            if cmd == \"toggle\":\n                sys.exit(\"Costs have no checkbox; remove a row to undo it.\")\n            if not 0 <= i < len(exps):\n                sys.exit(\"Only cost rows can be removed; pick one of those.\")\n            exps.pop(i)\n        else:\n            sys.exit(\"Use add, toggle or remove.\")\n        DATA.write_text(json.dumps(data, indent=1), encoding=\"utf-8\")\n\n    bal = {p: 0 for p in PEOPLE}\n    rows = []\n    for e in exps:\n        sh = shares(e)\n        bal[e[\"payer\"]] += e[\"cents\"]\n        for p, c in sh.items():\n            bal[p] -= c\n        each = min(sh.values())\n        left = [p for p in PEOPLE if p not in e[\"among\"]]\n        txt = f\"{e['payer']} paid for {e['what']}, {money(each)} each\"\n        if left:\n            txt += f\", not {', '.join(left)}\"\n        rows.append({\"text\": txt, \"value\": money(e[\"cents\"])})\n    pays = settle(bal)\n    for d, c, x in pays:\n        rows.append({\"text\": f\"{d} pays {c}\", \"value\": money(x)})\n    spent = sum(e[\"cents\"] for e in exps)\n    if not exps:\n        head = \"No costs yet\"\n    elif not pays:\n        head = \"Everyone is square\"\n    else:\n        head = f\"{len(pays)} payment{'s' if len(pays) != 1 else ''} settle everything\"\n    out = {\"name\": \"House Split\", \"headline\": head, \"add_hint\": HINT, \"rows\": rows}\n    if exps:\n        out[\"note\"] = f\"{money(spent)} shared so far. Settle-up payments are listed after the costs.\"\n    print(json.dumps(out))\n\n\nmain()\n"
+ ]
+}

@@ -98,7 +98,11 @@ runtime = Runtime()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     home.prepare()
+    warming = (asyncio.create_task(runtime.memory.warm_up())
+               if isinstance(runtime.memory, PineconeMemory) else None)
     yield
+    if warming:
+        warming.cancel()
     await runtime.gateway.aclose()
 
 

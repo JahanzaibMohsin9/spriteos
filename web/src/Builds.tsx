@@ -25,7 +25,8 @@ const PLAIN = [
 const VERB = { add: 'Type', toggle: 'Tick row', remove: 'Remove row' }
 
 function CheckLine({ check }: { check: Check }) {
-  const value = check.action === 'add' ? `“${check.value}”` : Number(check.value) + 1
+  const typed = check.value.trim() ? `“${check.value}”` : 'nothing at all'
+  const value = check.action === 'add' ? typed : Number(check.value) + 1
   return (
     <li>
       {VERB[check.action]} {value}
@@ -57,7 +58,8 @@ function Again({ build, attempt, local }: { build: Build; attempt: number; local
             {result.error ? 'Just now it failed again and was caught: ' : 'This time it passed. '}
             {result.error && <code>{result.error}</code>}
             The {local ? 'home folder' : 'whole Sprite'} was back in{' '}
-            <b>{seconds(result.rewind.total_ms)}</b>, and all {result.rewind.files} files match.
+            <b>{seconds(result.rewind.total_ms)}</b>
+            {result.rewind.verified && `, and all ${result.rewind.files} files match`}.
           </span>
         )}
       </div>
@@ -145,6 +147,8 @@ export function BuildLog({ build, local }: { build: Build; local: boolean }) {
               {dayOf(elsewhere.at)} this {local ? 'computer' : 'Sprite'} made a save point and ran
               the same {elsewhere.checks} checks again, ready to rewind. It took{' '}
               {seconds(elsewhere.seconds * 1000)}.
+              {elsewhere.passed &&
+                ` ${elsewhere.passed.filter((p) => PLAIN.includes(p)).join('. ')}.`}
             </span>
           </li>
         )}

@@ -57,7 +57,7 @@ export function Connections({ state }: { state: State }) {
               <li key={a.at + a.what}>
                 <span>
                   {a.what}
-                  {a.ms ? ` in ${seconds(a.ms)}` : ''}
+                  {a.times ? `, ${a.times} times` : a.ms ? ` in ${seconds(a.ms)}` : ''}
                 </span>
                 <span className="soft">{dayAndClock(a.at)}</span>
               </li>

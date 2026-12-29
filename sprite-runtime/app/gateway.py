@@ -7,6 +7,7 @@ holds a key. `calls` lists requests that were really sent, with the status that 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import deque
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from typing import Any
 
 import httpx
 
+log = logging.getLogger(__name__)
 GATEWAY = "http://sprite.internal/v1/gateway"
 _LISTING_TTL_S = 15
 _PASSING = (502, 503, 504)
@@ -55,8 +57,7 @@ class Gateway:
                     break
                 except (httpx.HTTPError, ValueError, KeyError) as exc:
                     if attempt == 2:
-                        raise ConnectorError(
-                            f"the connector gateway did not answer: {exc!r}") from exc
+                        raise self._silent("the connector gateway", exc) from exc
                     await asyncio.sleep(_RETRY_AFTER_S)
             self._bases = {
                 c["provider"]: c["gateway_base_url"].rstrip("/") for c in listing
@@ -83,18 +84,26 @@ class Gateway:
                 return self._checked(provider, reply, ok)
         except httpx.HTTPError as exc:
             if not repeatable:
-                raise ConnectorError(f"{provider} did not answer: {exc!r}") from exc
+                raise self._silent(provider, exc) from exc
         await asyncio.sleep(_RETRY_AFTER_S)
         try:
             reply = await self._send(provider, method, path, purpose, **kwargs)
         except httpx.HTTPError as exc:
-            raise ConnectorError(f"{provider} did not answer: {exc!r}") from exc
+            raise self._silent(provider, exc) from exc
         return self._checked(provider, reply, ok)
+
+    # What a service says about an error can hold anything, so it goes to the log, not the page.
+
+    @staticmethod
+    def _silent(who: str, exc: Exception) -> ConnectorError:
+        log.warning("%s did not answer: %r", who, exc)
+        return ConnectorError(f"{who[0].upper()}{who[1:]} did not answer.")
 
     @staticmethod
     def _checked(provider: str, reply: httpx.Response, ok: tuple[int, ...]) -> httpx.Response:
         if reply.status_code not in ok:
-            raise ConnectorError(f"{provider} answered {reply.status_code}: {reply.text[:300]}")
+            log.warning("%s answered %s: %s", provider, reply.status_code, reply.text[:300])
+            raise ConnectorError(f"{provider.capitalize()} answered {reply.status_code}.")
         return reply
 
     async def _send(

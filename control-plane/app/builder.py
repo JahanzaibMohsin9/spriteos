@@ -206,13 +206,19 @@ class Builder:
         and is rewound if one fails, and only then does an app and its record appear.
         """
         done = Machine._read(self._shipped, {})
+        for gone in [n for n in done if not (SHIPPED / f"{n}.json").exists() and not self.busy]:
+            await self._take_away(  # it no longer comes with this code
+                await self._replaceable(done[gone]) or [] if done[gone].get("slug") else [])
+            del done[gone]
+            self._shipped.write_text(json.dumps(done), "utf-8")
         for file in sorted(SHIPPED.glob("*.json")):
             item = json.loads(file.read_text("utf-8"))
             build, failed, started = item["build"], item["failed"], time.time()
             known = done.get(file.stem)
             if self.busy or (known and known.get("build") == build["id"] and not known.get("half")):
                 continue
-            if known and known.get("slug") and not await self._make_room(known):
+            old = await self._replaceable(known) if known and known.get("slug") else []
+            if old is None:
                 known["build"] = build["id"]  # the owner changed or deleted it, so it stays so
                 self._shipped.write_text(json.dumps(done), "utf-8")
                 continue
@@ -220,45 +226,54 @@ class Builder:
                 {"name": build["name"], "code": item["code"], "checks": build["checks"],
                  "slug": None, "example": True}, lambda state, save: None)
             if result["ok"]:
-                done[file.stem] = {"slug": result["slug"], "build": build["id"], "half": True}
+                # The version before this one goes only now that the new one has passed. After an
+                # update that was cut short, the new one may have got an old name that was free.
+                old = [slug for slug in old if slug != result["slug"]]
+                done[file.stem] = {"slug": result["slug"], "build": build["id"], "half": True,
+                                   "old": old}
                 self._shipped.write_text(json.dumps(done), "utf-8")
+                await self._take_away(old)
                 for entry in item["entries"]:
                     await self._machine.change(
                         "POST", f"/apps/{result['slug']}", {"action": "add", "value": entry})
                 build |= {"slug": result["slug"], "public": True, "installed": {
                     "at": time.time(), "seconds": round(time.time() - started, 1),
-                    "checks": len(build["checks"])}}
+                    "checks": len(build["checks"]), "passed": result["passed"]}}
                 self._keep_failed(build["id"], failed)
                 self._builds = [build, *self._builds][:_KEEP]
                 self._keep()
-                files = await self._machine.ask("GET", "/files", role="owner")
+                files = await self._machine.files()
                 done[file.stem] = {"slug": result["slug"], "build": build["id"],
                                    "code": _digest(item["code"]),
                                    "data": files.get(f"apps/{result['slug']}.json")}
+                if build["learned"]:  # so that apps written here are written knowing it too
+                    await self._learn(build["request"], build["learned"])
                 self._machine.note(f"Tested {build['name']}, an app Claude wrote, and kept it")
             else:
                 log.error("the example app %s failed here: %s", file.stem, result["error"])
-                done[file.stem] = {"build": build["id"]}
+                done[file.stem] = (known or {}) | {"build": build["id"]}  # the old one stays
             self._shipped.write_text(json.dumps(done), "utf-8")
 
-    async def _make_room(self, known: dict) -> bool:
-        """Take away an older version of a shipped app, or one that was cut short, but only if it is
-        as it came."""
-        app = f"apps/{known['slug']}"
-        files = await self._machine.ask("GET", "/files", role="owner")
-        code = files.get(f"{app}.py")
+    async def _replaceable(self, known: dict) -> list[str] | None:
+        """The older versions of a shipped app that a new one takes the place of, along with any
+        that was cut short. None if the owner changed or deleted it, so it is theirs now."""
+        code = (await self._machine.files()).get(f"apps/{known['slug']}.py")
         if not known.get("half") and (
                 code is None or _digest(code) != known.get("code", _digest(code))):
-            return False
-        if code is not None:
-            await self._machine.change("DELETE", f"/{app}", None)
-        self._builds = [b for b in self._builds if b["slug"] != known["slug"]]
+            return None
+        return [known["slug"], *known.get("old", [])]
+
+    async def _take_away(self, slugs: list[str]) -> None:
+        files = await self._machine.files() if slugs else {}
+        for slug in slugs:
+            if f"apps/{slug}.py" in files:
+                await self._machine.change("DELETE", f"/apps/{slug}", None)
+        self._builds = [b for b in self._builds if b["slug"] not in slugs]
         self._keep()
-        return True
 
     async def reset_shipped(self) -> None:
         """Start those apps over with their first entries, unless the owner changed or deleted one."""
-        files = await self._machine.ask("GET", "/files", role="owner")
+        files = await self._machine.files()
         for name, start in Machine._read(self._shipped, {}).items():
             file = SHIPPED / f"{name}.json"
             if start.get("slug") and not start.get("half") and file.exists():

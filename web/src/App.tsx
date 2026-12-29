@@ -26,14 +26,21 @@ function useComputer() {
   const [skew, setSkew] = useState(0)
   const [offline, setOffline] = useState<string | null>(null)
   const lastUsed = useRef(Date.now())
+  // Answers can come back in another order than they were asked for. An older one is dropped.
+  const asked = useRef(0)
+  const shown = useRef(0)
   const refresh = useCallback(async () => {
+    const turn = ++asked.current
     try {
       const next = await api<State>('GET', '/state')
+      if (turn < shown.current) return
+      shown.current = turn
       setSkew(next.now - Date.now() / 1000)
       // Mid-rewind the computer cannot answer. Keep showing it as it last was.
       setState((old) => (next.computer ? next : { ...next, computer: old?.computer ?? null }))
       setOffline(null)
     } catch (exc) {
+      if (turn < shown.current) return
       setOffline(exc instanceof Error ? exc.message : 'No connection.')
     }
   }, [])
@@ -66,7 +73,10 @@ function useComputer() {
     }
   }, [busy, refresh])
   // What a break or rewind just reported, on screen before the next full check comes back.
-  const setDemo = useCallback((demo: Demo) => setState((old) => old && { ...old, demo }), [])
+  const setDemo = useCallback((demo: Demo) => {
+    shown.current = ++asked.current
+    setState((old) => old && { ...old, demo })
+  }, [])
   return { state, skew, offline, refresh, setDemo }
 }
 

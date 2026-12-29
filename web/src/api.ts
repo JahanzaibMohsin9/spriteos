@@ -159,7 +159,7 @@ export interface Build {
   /** Set when it was written elsewhere and this computer then tested it itself. */
   /** How many failed tries can be run again. */
   replays?: number
-  installed?: { at: number; seconds: number; checks: number }
+  installed?: { at: number; seconds: number; checks: number; passed?: string[] }
 }
 
 export interface State {
@@ -167,7 +167,7 @@ export interface State {
   sign_in: boolean
   demo: Demo
   now: number
-  activity: { at: string; what: string; ms?: number; keys_found?: number | null }[]
+  activity: { at: string; what: string; ms?: number; times?: number }[]
   builds: Build[]
   /** How often the demo broke this computer, how often it came back, and the latest times. */
   record: { broken: number; back: number; ms: number[] }

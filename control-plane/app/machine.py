@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 _BACK_ONLINE_S = 60
 _SAVES_TTL_S = 60
 _KNOCK_S = 8
+_LOOK_S = 20  # waking a sleeping Sprite takes a few seconds of this
+_CHECK_S = 3  # a request that lands in the middle of a restart can hang, so do not wait for it
 
 
 class RuntimeFailed(RuntimeError):
@@ -37,6 +39,9 @@ class Machine:
             base_url=settings.runtime_url, timeout=90, limits=FRESH, transport=transport)
         self._lock = asyncio.Lock()  # one change, save or rewind at a time
         self._timer: asyncio.Task | None = None
+        self._restoring = False
+        self._turn = asyncio.Event()  # set, and replaced, whenever the whole computer changes
+        self.playing = False  # a visitor's break or bad program is on its way
         self.data = settings.data
         settings.data.mkdir(parents=True, exist_ok=True)
         self._manifests = settings.data / "manifests.json"
@@ -74,12 +79,12 @@ class Machine:
     # -- talking to the runtime ------------------------------------------------------
 
     async def ask(self, method: str, path: str, body: dict | None = None,
-                  role: str = "visitor") -> dict:
+                  role: str = "visitor", timeout: float = 90) -> dict:
         content = json.dumps(body).encode() if body is not None else b""
         headers = {"X-SpriteOS-Auth": self._signer.header(method, path, content, role),
                    "Content-Type": "application/json"}
         try:
-            reply = await self._http.request(method, path, content=content, headers=headers)
+            reply = await self._http.request(method, path, content=content, headers=headers, timeout=timeout)
         except httpx.HTTPError as exc:
             raise RuntimeFailed(503, "The Sprite is not answering yet.") from exc
         try:
@@ -91,6 +96,34 @@ class Machine:
             raise RuntimeFailed(reply.status_code, detail if isinstance(detail, str)
                                 else f"The Sprite answered {reply.status_code}.")
         return data
+
+    def _turned(self) -> None:
+        self._turn.set()
+        self._turn = asyncio.Event()
+
+    async def look(self, role: str) -> dict:
+        """Everything on screen, and never a mix of before and after a break or a rewind. A
+        request that was under way when the computer changed is dropped and sent again."""
+        for _ in range(4):
+            if self._restoring:
+                break
+            turned = asyncio.create_task(self._turn.wait())
+            asked = asyncio.create_task(self.ask("GET", "/state", role=role, timeout=_LOOK_S))
+            try:
+                await asyncio.wait({turned, asked}, return_when=asyncio.FIRST_COMPLETED)
+                if not turned.done():
+                    return asked.result()
+            finally:
+                for task in (turned, asked):
+                    task.cancel()
+                await asyncio.gather(turned, asked, return_exceptions=True)
+        raise RuntimeFailed(503, "The computer is changing right now.")
+
+    async def files(self) -> dict:
+        """Every file in the home folder, but never those of a computer somebody just broke."""
+        async with self._lock:
+            self._must_be_whole()
+            return await self.ask("GET", "/files", role="owner")
 
     # -- activity, kept outside the Sprite -------------------------------------------
 
@@ -118,7 +151,14 @@ class Machine:
         self._record.write_text(json.dumps(now), "utf-8")
 
     def activity(self) -> list[dict]:
-        return self._read(self._activity, [])[:30]
+        """The latest entries. The same thing several times in a row is one entry with a count."""
+        shown: list[dict] = []
+        for entry in self._read(self._activity, []):
+            if shown and shown[-1]["what"] == entry["what"]:
+                shown[-1]["times"] = shown[-1].get("times", 1) + 1
+            else:
+                shown.append(dict(entry))
+        return shown[:30]
 
     def calls(self, new: list[dict], owner: bool) -> list[dict]:
         """Requests to Box and Pinecone. A rewind makes the Sprite forget its list, so it is kept
@@ -212,6 +252,15 @@ class Machine:
 
     async def _rewind(self, save_id: str) -> dict:
         """Restore, wait until it answers, and compare every file in the home folder."""
+        self._restoring = True
+        self._turned()
+        try:
+            return await self._restore(save_id)
+        finally:
+            self._restoring = False
+            self._turned()
+
+    async def _restore(self, save_id: str) -> dict:
         started = time.perf_counter()
         try:
             await self.saves.restore(save_id)
@@ -223,7 +272,7 @@ class Machine:
         deadline = restored + _BACK_ONLINE_S
         while True:
             try:
-                manifest = await self.ask("GET", "/manifest")
+                manifest = await self.ask("GET", "/manifest", timeout=_CHECK_S)
                 if expected is None or manifest == expected:
                     break
             except RuntimeFailed:
@@ -341,6 +390,7 @@ class Machine:
 
     def _set_demo(self, **demo) -> dict:
         self.demo = demo
+        self._turned()
         self._demo_file.write_text(json.dumps(demo), "utf-8")
         return demo
 

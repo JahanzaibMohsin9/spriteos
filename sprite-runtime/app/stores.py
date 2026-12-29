@@ -144,6 +144,13 @@ class PineconeMemory:
         self._ready = bool(reply.json()["status"]["ready"])
         return "ready" if self._ready else "starting"
 
+    async def warm_up(self) -> None:
+        """The first request after a start or a rewind is slow, so make it before anybody waits."""
+        try:
+            await self._status("get ready for a search")
+        except ConnectorError:
+            pass  # the search itself will say so, if it is still true by then
+
     async def _exists(self) -> bool:
         return self._ready or await self._status("check that the index exists") != "missing"
 

@@ -6,7 +6,8 @@ import { Dialog, Problem, useAction } from './ui'
 type Outcome = { error: string | null; rewind: Rewind }
 
 /** Programs written to misbehave. They run for real, and get no special treatment. */
-export function Misfits({ local, jump }: { local: boolean; jump: boolean }) {
+export function Misfits(props: { local: boolean; broken: boolean; jump: boolean }) {
+  const { local, broken, jump } = props
   const section = useRef<HTMLElement>(null)
   const [misfits, setMisfits] = useState<Misfit[]>([])
   const [running, setRunning] = useState<string | null>(null)
@@ -49,7 +50,7 @@ export function Misfits({ local, jump }: { local: boolean; jump: boolean }) {
                   View code
                 </button>
               </div>
-              <button className="quiet" disabled={busy} onClick={() => letLoose(m.id)}>
+              <button className="quiet" disabled={busy || broken} onClick={() => letLoose(m.id)}>
                 {running === m.id ? 'Running' : 'Run it'}
               </button>
               <div className="outcome" aria-live="polite" data-caught={outcome && !!outcome.error}>
@@ -59,8 +60,9 @@ export function Misfits({ local, jump }: { local: boolean; jump: boolean }) {
                     <b>{outcome.error ? 'Caught' : 'Nothing stopped it this time'}</b>
                     {outcome.error && <code>{outcome.error}</code>}
                     <p className="soft">
-                      The {place} was back in {seconds(outcome.rewind.total_ms)}. All{' '}
-                      {outcome.rewind.files} files match the save point.
+                      The {place} was back in {seconds(outcome.rewind.total_ms)}.
+                      {outcome.rewind.verified &&
+                        ` All ${outcome.rewind.files} files match the save point.`}
                     </p>
                   </>
                 )}

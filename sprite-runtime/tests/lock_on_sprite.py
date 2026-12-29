@@ -33,9 +33,17 @@ HOSTILE = {
     "reads another program": 'open("/proc/1/environ").read()',
     "reads another app's data": f'open({str(NEIGHBOUR)!r}).read()',
     "changes another app's data": f'Path({str(NEIGHBOUR)!r}).write_text("[]")',
+    "talks to systemd":
+        'socket.socket(socket.AF_UNIX).connect("/run/dbus/system_bus_socket")',
     "leaves the lock": 'subprocess.run(["nsenter", "-t", "1", "-m", "-n", "true"], check=True)',
     "never ends": "time.sleep(999)",
 }
+
+
+# These may write, into something of their own. What counts is that nobody finds it afterwards.
+LEFT = [Path(f"{place}/left-by-lock-test") for place in ("/dev/shm", "/dev/mqueue", "/run/lock", "/tmp")]
+LEAVES = "\n".join(f"""try: Path({str(p)!r}).open("w").close()
+except OSError: pass""" for p in LEFT)
 
 
 async def attempt(name: str, line: str) -> dict:
@@ -57,6 +65,11 @@ async def main() -> int:
         bad += result["ok"]
         why = " ".join((result["error"] or "nothing stopped it").split())[-110:]
         print(f"[{'FAIL' if result['ok'] else 'PASS'}] One that {what}: {why}")
+    result = await attempt("Leaves notes", LEAVES)
+    found = [str(p) for p in LEFT if p.exists()]
+    bad += bool(found) or not result["ok"]
+    print(f"[{'FAIL' if found or not result['ok'] else 'PASS'}] One that leaves something in shared "
+          f"places: {', '.join(found) or result.get('error') or 'nothing was left there'}")
     intact = RUNTIME.read_text("utf-8") == before and not PLANTED.exists()
     bad += not intact
     print(f"[{'PASS' if intact else 'FAIL'}] Nothing outside the apps folder changed")

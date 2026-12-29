@@ -28,12 +28,14 @@ TIME_LIMIT_S = 10
 BIGGEST_DATA = 2_000_000
 # An app runs in a room of its own: an empty folder with a copy of the program and its data. Nobody may
 # have read its code yet, so on a Sprite that room is also locked. There is no network, so no Box, no
-# Pinecone and no internet. It cannot see the home folder, other programs or the machine's control
-# socket. The rest of the disk is read-only, so it cannot change this runtime, which does have a
-# network. And it has no privileges to undo any of that.
+# Pinecone and no internet. It cannot see the home folder, other programs or the machine's sockets.
+# The rest of the disk is read-only, so it cannot change this runtime, which does have a network.
+# Shared memory and the like are empty and its own, so it cannot leave anything there for its next
+# run or for another app. And it has no privileges to undo any of that.
 LOCKED = (
-    "unshare", "--map-root-user", "--net", "--mount", "--pid", "--fork", "--kill-child", "sh", "-c",
-    'mount --bind "$1" /mnt && for hidden in "$2" /tmp /.sprite /proc; do '
+    "unshare", "--map-root-user", "--net", "--mount", "--ipc", "--pid", "--fork", "--kill-child", "sh", "-c",
+    'mount --bind "$1" /mnt && for hidden in "$2" /tmp /.sprite /.fly /run /dev/shm '
+    '/dev/mqueue /proc; do '
     'mount -t tmpfs none "$hidden" || exit 1; done && mount -o remount,bind,ro / && cd /mnt && shift 2 '
     '&& exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs "$@"', "app")
 _views: dict[str, object] = {}

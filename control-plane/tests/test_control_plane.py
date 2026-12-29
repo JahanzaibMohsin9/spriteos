@@ -355,7 +355,7 @@ async def test_sprite_save_points_use_the_real_api_and_notice_late_failures():
                        {"id": made, "comment": "hello"})
     await saves.restore(made)
     assert seen[1][1:] == ("/v1/sprites/spriteos-personal/restore", {"id": made})
-    with pytest.raises(SaveError, match="storage_busy"):
+    with pytest.raises(SaveError, match="reported an error"):
         await saves.restore(made)
     with pytest.raises(SaveError, match="without confirming"):
         await saves.restore(made)
@@ -425,3 +425,73 @@ async def test_it_counts_how_often_it_was_broken_and_came_back(make):
     await client.post("/api/demo/rewind")
     seen = (await client.get("/api/state")).json()["record"]
     assert (seen["broken"], seen["back"], len(seen["ms"])) == (2, 2, 2)
+
+
+async def test_only_one_visitor_plays_at_a_time_and_only_real_plays_count(make, monkeypatch):
+    monkeypatch.setattr("app.web.PLAYS_PER_HOUR", 2)
+    client, _, _ = make()
+    for _ in range(5):  # nothing of the kind exists, so nothing ran and nothing is counted
+        assert (await client.post("/api/misfits/nope")).status_code == 404
+    both = await asyncio.gather(*(client.post("/api/demo/break") for _ in range(2)))
+    assert sorted(r.status_code for r in both) == [200, 409]
+    assert (await client.post("/api/demo/rewind")).json()["phase"] == "done"
+    assert (await client.post("/api/misfits/forgets")).status_code == 200
+    assert (await client.post("/api/demo/break")).status_code == 429
+
+
+async def test_the_page_never_mixes_before_and_after_a_break(make):
+    client, computer, machine = make()
+    real, asked = computer.handle, asyncio.Event()
+
+    async def handle(request):
+        reply = real(request)
+        if request.url.path == "/state":
+            rules = (computer.home / "rules.py").read_text()
+            if not asked.is_set():
+                asked.set()
+                await asyncio.sleep(30)  # the answer from before the break is stuck on its way
+            return httpx.Response(200, json={"rules": rules})
+        return reply
+    machine._http._transport = httpx.MockTransport(handle)
+    looking = asyncio.create_task(client.get("/api/state"))
+    await asked.wait()
+    await client.post("/api/demo/break")
+    seen = (await asyncio.wait_for(looking, 3)).json()
+    assert (seen["demo"]["phase"], seen["computer"]["rules"]) == ("broken", "broken")
+
+
+async def test_nobody_waits_for_a_computer_that_is_being_restored(make):
+    client, _, machine = make()
+    await client.post("/api/demo/break")
+    going, restore = asyncio.Event(), machine.saves.restore
+
+    async def slow(save_id):
+        going.set()
+        await asyncio.sleep(0.5)
+        await restore(save_id)
+    machine.saves.restore = slow
+    rewinding = asyncio.create_task(client.post("/api/demo/rewind"))
+    await going.wait()
+    started = time.perf_counter()
+    seen = (await client.get("/api/state")).json()
+    assert time.perf_counter() - started < 0.4
+    assert (seen["demo"]["phase"], seen["computer"]) == ("rewinding", None)
+    assert (await rewinding).json()["phase"] == "done"
+    assert (await client.get("/api/state")).json()["computer"]["ok"]
+
+
+async def test_visitors_get_plain_words_not_somebody_elses_errors(make):
+    client, computer, machine = make()
+    assert (await client.post("/api/ask", json={"text": "     "})).status_code == 422
+    machine._http._transport = httpx.MockTransport(
+        lambda _: httpx.Response(422, json={"detail": "IndexError: list index out of range"}))
+    reply = await client.post("/api/apps/example-a", json={"action": "toggle", "value": "99"})
+    assert reply.status_code == 422 and "IndexError" not in reply.text
+
+
+def test_the_same_thing_again_and_again_is_one_line_of_activity(make):
+    _, _, machine = make()
+    for what in ("a", "b", "b", "b", "a"):
+        machine.note(what)
+    assert [(e["what"], e.get("times")) for e in machine.activity()] == [
+        ("a", None), ("b", 3), ("a", None)]

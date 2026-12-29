@@ -4,15 +4,16 @@ It runs outside that Sprite and holds what the Sprite must never have: the Sprit
 key that signs requests, and the owner's sign-in.
 """
 
+import logging
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Annotated, Literal
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from . import changes, misfits
 from .auth import COOKIE, SESSION_S, Limiter, Sessions, Signer
@@ -23,7 +24,8 @@ from .machine import Machine, RuntimeFailed
 from .saves import SaveError, make_saves
 from .writer import Claude, Lent, WriterError
 
-
+log = logging.getLogger(__name__)
+PLAYS_PER_HOUR = 20
 BIGGEST_PDF = 8_000_000  # as base64, so 6 MB
 
 
@@ -39,7 +41,7 @@ def create_app(settings: Settings | None = None,
     daily = Daily(machine, builder)
     sign_ins, questions = Limiter(8, 300), Limiter(12, 60)
     all_questions, demos = Limiter(40, 60), Limiter(settings.demo_per_day, 86_400)
-    plays = Limiter(20, 3600)
+    plays = Limiter(PLAYS_PER_HOUR, 3600)
     ticks, all_ticks, looks = Limiter(20, 60), Limiter(60, 60), Limiter(30, 60)
 
     @asynccontextmanager
@@ -143,22 +145,23 @@ def create_app(settings: Settings | None = None,
 
     @app.get("/api/state")
     async def state(who: Who) -> dict:
-        found = {"role": who, "sign_in": sessions.enabled, "demo": machine.demo_for(who == "owner"),
-                 "now": time.time(), "record": machine.record(),
-                 "activity": machine.activity(), "builds": builder.seen_by(who == "owner"),
-                 "can_build": who == "owner" and await builder.writer.ready(),
-                 "daily": daily.seen_by(who), "computer": None, "saves": [], "problem": None}
+        can_build = who == "owner" and await builder.writer.ready()
+        saves, computer, problem = [], None, None
         try:
-            found["computer"] = await machine.ask("GET", "/state", role=who)
-            found["computer"]["calls"] = machine.calls(
-                found["computer"].get("calls", []), who == "owner")
-            found["saves"] = await machine.shown_saves()
+            saves = await machine.shown_saves()
+            computer = await machine.look(who)
+            computer["calls"] = machine.calls(computer.get("calls", []), who == "owner")
         except (RuntimeFailed, SaveError) as exc:
-            found["problem"] = str(exc)
-        return found
+            problem = str(exc)
+        # Nothing is awaited from here on, so this is what goes with that look at the computer.
+        return {"role": who, "sign_in": sessions.enabled, "demo": machine.demo_for(who == "owner"),
+                "now": time.time(), "record": machine.record(), "activity": machine.activity(),
+                "builds": builder.seen_by(who == "owner"), "can_build": can_build,
+                "daily": daily.seen_by(who), "computer": computer, "saves": saves,
+                "problem": problem}
 
     class Question(BaseModel):
-        text: str = Field(min_length=2, max_length=200)
+        text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]
 
     @app.post("/api/ask")
     async def ask(body: Question, request: Request, who: Who) -> dict:
@@ -175,26 +178,41 @@ def create_app(settings: Settings | None = None,
     class Disaster(BaseModel):
         kind: Literal["wreck", "ransom", "tamper"] = "wreck"
 
-    def may_play(request: Request, who: str) -> None:
+    @contextmanager
+    def one_play(request: Request, who: str):
+        """One at a time for everybody together. Only one that really ran counts."""
         if machine.is_broken():
             raise HTTPException(409, "The computer is broken right now. Rewind it first.")
-        if who == "owner":
-            return
-        wait = settings.demo_gap_s - (time.time() - machine.last_play)
-        if wait > 0:
-            raise HTTPException(429, f"It was only just rewound. Ready in {round(wait) + 1} seconds.")
-        if not plays.allow(address(request)):
-            raise HTTPException(429, "You have tried this 20 times in an hour. Give it a rest.")
-        if not demos.allow():
-            raise HTTPException(429, "That is all for today. It works again tomorrow.")
+        if machine.playing:
+            raise HTTPException(409, "Somebody is trying something right now. Ready in 5 seconds.")
+        if who != "owner":
+            wait = settings.demo_gap_s - (time.time() - machine.last_play)
+            if wait > 0:
+                raise HTTPException(
+                    429, f"It was only just rewound. Ready in {round(wait) + 1} seconds.")
+            if plays.full(address(request)):
+                raise HTTPException(429, f"You have tried this {PLAYS_PER_HOUR} times in an hour. Give it a rest.")
+            if demos.full():
+                raise HTTPException(429, "That is all for today. It works again tomorrow.")
+        machine.playing, ran = True, True  # nothing was awaited since the checks above
+        try:
+            yield
+        except RuntimeFailed as exc:
+            ran = exc.status not in (404, 409)  # no such program, or the computer was taken
+            raise
+        finally:
+            machine.playing = False
+            if ran and who != "owner":
+                plays.allow(address(request))
+                demos.allow()
 
     class Again(BaseModel):
         attempt: int = Field(0, ge=0, le=5)
 
     @app.post("/api/builds/{build_id}/again")
     async def again(build_id: str, body: Again, request: Request, who: Who) -> dict:
-        may_play(request, who)
-        return await builder.rehearse(build_id, body.attempt, who == "owner")
+        with one_play(request, who):
+            return await builder.rehearse(build_id, body.attempt, who == "owner")
 
     on_sprite = settings.mode == "sprite"
 
@@ -204,13 +222,13 @@ def create_app(settings: Settings | None = None,
 
     @app.post("/api/misfits/{misfit}")
     async def let_loose(misfit: str, request: Request, who: Who) -> dict:
-        may_play(request, who)
-        return await builder.let_loose(misfit, on_sprite)
+        with one_play(request, who):
+            return await builder.let_loose(misfit, on_sprite)
 
     @app.post("/api/demo/break")
     async def break_it(request: Request, who: Who, body: Disaster | None = None) -> dict:
-        may_play(request, who)
-        await machine.break_it((body or Disaster()).kind)
+        with one_play(request, who):
+            await machine.break_it((body or Disaster()).kind)
         return machine.demo_for(who == "owner")
 
     @app.post("/api/demo/rewind")
@@ -298,7 +316,13 @@ def create_app(settings: Settings | None = None,
                 raise HTTPException(401, "Sign in as the owner to do this.")
             if not (ticks.allow(address(request)) and all_ticks.allow()):
                 raise HTTPException(429, "That was a lot of ticking. Try again in a minute.")
-        return await machine.change("POST", f"/apps/{slug}", body.model_dump())
+        try:
+            return await machine.change("POST", f"/apps/{slug}", body.model_dump())
+        except RuntimeFailed as exc:
+            if who == "owner" or exc.status != 422:
+                raise
+            log.info("a visitor's tick did not work: %s", exc.detail)
+            raise HTTPException(422, "That did not work. The list may have just changed.") from exc
 
     @app.delete("/api/apps/{slug}", dependencies=OwnerOnly)
     async def delete_app(slug: str) -> dict:

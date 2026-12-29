@@ -12,7 +12,8 @@ A personal computer you're allowed to break. It runs on one [Fly.io Sprite](http
    - *Change things quietly* moves a deadline, halves a price and teaches the review to keep quiet. Nothing crashes. See if you can find it before the page shows you, line by line.
 4. Press **Rewind**. The Sprite is restored, every file is compared with the save point, and you see how long it took. Your tick is still there. If you walk away, it rewinds by itself.
 5. On **Apps**, let a bad app loose. These programs are written to misbehave: one asks Box for your documents, one reads what another app keeps, one rewrites the computer, one forgets what you type. Each really runs on the Sprite, and you see what stopped it.
-6. Pick any mark on the tape to see what has changed since that save point.
+6. Still on **Apps**, open **How it was built** on House Split. Claude's first try failed there, and you can run that program again.
+7. Pick any mark on the tape to see what has changed since that save point.
 
 Only the owner can ask Claude for a new app or a letter, because that uses their Claude plan. Everything else is open to you.
 
@@ -28,7 +29,7 @@ The owner types something like *"Split a dinner bill. I type 'Sam pasta 18.50' a
 4. If anything fails, the Sprite is restored to the save point. Claude gets the real error and tries again, three times at most.
 5. What it learned from a failure goes into Pinecone and is looked up for the next build that resembles it.
 
-Every step is recorded, failures too. **How it was built** on an app shows the record, and a try that failed can be run again. In a last test, all 12 different requests that Claude answered, from bowling scores to debt payoff, worked on the first try. The tests are there for the one that does not.
+Every step is recorded, failures too. **How it was built** on an app shows the record, and a try that failed can be run again. Of 20 different requests that Claude answered in testing, from bowling scores to debt payoff, 19 worked on the first try. The other one was House Split. It is on the site, so you can see what went wrong, what Claude learned from it, and run the failed program again yourself.
 
 Three of the example apps were written this way. Their code and the record of their build are in `control-plane/app/shipped/`. They were built on the author's own computer, and the page says so. A new SpriteOS doesn't take that on trust: it saves itself, runs the same checks on the Sprite, and only then keeps the app.
 
@@ -73,7 +74,7 @@ python scripts/judge_verify.py         # disasters, bad apps and rewinds, from t
 python scripts/judge_verify.py https://spriteos-control-cap6l.sprites.app
 ```
 
-`sprite-runtime/tests/lock_on_sprite.py` runs nine hostile apps against the lock on a real Sprite. One tries the connectors, one tries to rewrite the runtime, one never ends.
+`sprite-runtime/tests/lock_on_sprite.py` runs eleven hostile apps against the lock on a real Sprite. One tries the connectors, one tries to rewrite the runtime, one leaves files in shared memory, one never ends.
 
 ## Deploy it
 

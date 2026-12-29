@@ -44,7 +44,7 @@ function AppCard(
   if (app.testing) {
     return (
       <article className="app">
-        <p className="soft">Claude’s new program is being tested here.</p>
+        <p className="soft">A new program is being tested here.</p>
       </article>
     )
   }
@@ -278,8 +278,12 @@ export function Apps(props: { state: State; part: string } & Refresh) {
           ))}
         </div>
       )}
-      {state.computer && state.demo.phase !== 'broken' && (
-        <Misfits local={state.computer.mode === 'local'} jump={part === 'bad'} />
+      {state.computer && (
+        <Misfits
+          local={state.computer.mode === 'local'}
+          broken={['breaking', 'broken', 'rewinding'].includes(state.demo.phase)}
+          jump={part === 'bad'}
+        />
       )}
       {adding && <NewApp onClose={() => setAdding(false)} refresh={refresh} />}
     </main>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import shutil
 import time
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from .config import Settings
 # A connection that was open when a Sprite went to sleep is dead when it wakes, and the first request
 # on it hangs until it times out. So none is ever kept for later.
 FRESH = httpx.Limits(max_keepalive_connections=0)
+log = logging.getLogger(__name__)
 PREFIX = "save-"  # save points made by this version; older ones hold older code
 
 
@@ -50,9 +52,11 @@ class SpriteSaves:
         try:
             reply = await self._http.request(method, path, json=body)
         except httpx.HTTPError as exc:
-            raise SaveError(f"the Sprites API did not answer: {exc!r}") from exc
+            log.warning("the Sprites API did not answer: %r", exc)
+            raise SaveError("The Sprites API did not answer.") from exc
         if reply.is_error:
-            raise SaveError(f"the Sprites API answered {reply.status_code}: {reply.text[:200]}")
+            log.warning("the Sprites API answered %s: %s", reply.status_code, reply.text[:300])
+            raise SaveError(f"The Sprites API answered {reply.status_code}.")
         return reply
 
     async def _stream(self, path: str, body: dict) -> list[dict]:
@@ -63,7 +67,8 @@ class SpriteSaves:
             if event.get("type") == "error" and "sprite_not_running" in json.dumps(event):
                 raise Asleep("the Sprite is asleep")
             if event.get("type") == "error":
-                raise SaveError(f"the Sprites API reported: {event.get('error') or event}")
+                log.warning("the Sprites API reported: %s", event)
+                raise SaveError("The Sprites API reported an error.")
         return events
 
     async def create(self, comment: str) -> str:

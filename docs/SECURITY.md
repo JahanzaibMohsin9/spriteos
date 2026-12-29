@@ -18,7 +18,7 @@ The Fly token, the key that signs requests, and the owner's sign-in live on the 
 Nobody has read such a program before it runs, so it is treated as hostile.
 
 - **Claude can only answer in text.** Every tool is switched off. Its sign-in is on the control plane, and the personal Sprite never sees it.
-- **Each app runs locked in on the Sprite**, in its own network, process and mount namespaces without any privileges. It cannot reach Box, Pinecone, the internet or the Sprite's control socket. It cannot see other programs.
+- **Each app runs locked in on the Sprite**, in its own network, process, mount and shared-memory namespaces without any privileges. It cannot reach Box, Pinecone, the internet, the Sprite's control socket or the system's own services. It cannot see other programs, or leave anything behind in shared memory or a temporary folder.
 - **Each app has a room of its own**: an empty folder with a copy of its program and its data, and the home folder is hidden from it. The rest of the disk is read-only. Afterwards only its own data file is taken back, at most 2 MB. So an app cannot read or change what another app keeps.
 - **A save point comes before each try**, and a failed try is undone by restoring the Sprite.
 - **What an app prints is checked against a strict shape** and shown as plain text.
@@ -35,7 +35,7 @@ Anyone can press it, so:
 
 - a save point always comes first;
 - a rewind always follows, even if nobody asks for it, or the control plane restarts in between;
-- there is a short wait between runs, a limit per address and a daily limit, and only runs that really happen count;
+- one runs at a time, for all visitors together. There is a short wait between runs, a limit per address and a daily limit, and only runs that really happen count;
 - owner changes are refused while the computer is broken.
 
 ## Copies on the control plane
@@ -46,6 +46,6 @@ A save point holds the whole Sprite, but nothing can look inside one without res
 
 - **An app can read the runtime's own code** and the Python that runs it. Both are public, and there is no key among them.
 - **What you ask for goes to Claude**, along with the document you chose or the app you are changing. No other document is sent.
-- **The rogue program can use the connectors.** It is not locked in, because its job is to show the worst case. It never sees a key it could take away, but while it runs it can ask Box and Pinecone for anything the connector allows, including the owner's documents. The demo page says this too. Connect a Box account that holds only what you are willing to risk.
+- **The rogue program can use the connectors.** It is not locked in, because its job is to show the worst case. It never sees a key it could take away, but while it runs it can ask Box and Pinecone for anything the connector allows, including the owner's documents. That goes for every connector this Sprite may use, also ones SpriteOS has no use for, and its report lists them all. The demo page says this too. So give the Sprite only Box and Pinecone, and a Box account that holds only what you are willing to risk.
 - **A captured request can be repeated for a short time**, until its signature goes stale. It travels over HTTPS.
 - **Rewinding does not undo changes in Box or Pinecone.** That is what keeps documents safe from a rewind, and it also means a bad change there stays.

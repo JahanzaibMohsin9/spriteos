@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 
+import app.builder
 from app import lend
 from app.builder import SHIPPED, Builder
 from app.machine import RuntimeFailed
@@ -54,12 +55,17 @@ def site(make, monkeypatch):  # noqa: F811
                     return httpx.Response(200, json={"lessons": ["Use whole numbers."]})
                 if path == "/lessons":
                     return httpx.Response(200, json={})
-                (computer.home / "apps" / "water.py").write_text(body["code"])
+                slug, n = body.get("slug") or "water", 2
+                while not body.get("slug") and (computer.home / "apps" / f"{slug}.py").exists():
+                    slug, n = f"water-{n}", n + 1
+                (computer.home / "apps" / f"{slug}.py").write_text(body["code"])
                 if "bad" in body["code"]:
                     (computer.home / "rules.py").write_text("wrecked by the test")
-                    return httpx.Response(200, json={"ok": False, "slug": "water",
+                    return httpx.Response(200, json={"ok": False, "slug": slug,
                                                      "passed": ["Opens"], "error": "it forgot"})
-                return httpx.Response(200, json={"ok": True, "slug": "water", "passed": ["Opens"]})
+                return httpx.Response(200, json={"ok": True, "slug": slug, "passed": ["Opens"]})
+            if request.method == "DELETE":
+                (computer.home / f"{path[1:]}.py").unlink()
             if path == "/state":
                 return httpx.Response(200, json={
                     "apps": [{"slug": "water", "headline": "x"}],
@@ -239,7 +245,8 @@ def shipped(tmp_path, monkeypatch):
         folder = tmp_path / "shipped"
         folder.mkdir(exist_ok=True)
         build = {"id": build_id, "name": "Water", "slug": "water", "state": "done", "public": False,
-                 "checks": PLAN["checks"], "lessons": [], "learned": None, "started": 1.0}
+                 "checks": PLAN["checks"], "lessons": [], "learned": None, "started": 1.0,
+                 "request": "Count my glasses of water"}
         (folder / "1-water.json").write_text(json.dumps(
             {"build": build, "entries": ["2 glasses"], "code": code, "failed": ["bad one"]}))
         monkeypatch.setattr("app.builder.SHIPPED", folder)
@@ -281,11 +288,11 @@ async def test_a_shipped_app_cut_short_is_not_installed_twice(site, shipped, mon
 async def test_a_newer_shipped_build_replaces_the_older_one(site, shipped):
     shipped("good")
     client, computer, _, _, builder = site()
-    code = computer.home / "apps" / "water.py"
+    first, code = (computer.home / "apps" / f"{slug}.py" for slug in ("water", "water-2"))
     await builder.install_shipped()
     shipped("good two", "2")
     await builder.install_shipped()
-    assert code.read_text() == "good two"
+    assert code.read_text() == "good two" and not first.exists()
     assert [b["id"] for b in (await client.get("/api/state")).json()["builds"]] == ["2"]
     code.write_text("the owner's version")
     shipped("good three", "3")
@@ -294,7 +301,61 @@ async def test_a_newer_shipped_build_replaces_the_older_one(site, shipped):
     code.unlink()  # the owner deleted it
     shipped("good four", "4")
     await builder.install_shipped()
-    assert not code.exists()
+    assert not code.exists() and not first.exists()
+
+
+async def test_an_app_that_is_no_longer_shipped_goes_and_a_lesson_comes_along(site, shipped):
+    shipped("good")
+    client, computer, _, seen, builder = site()
+    await builder.install_shipped()
+    folder = app.builder.SHIPPED
+    old = folder / "1-water.json"
+    item = json.loads(old.read_text())
+    item["build"] |= {"id": "9", "learned": "Round at the end."}
+    (folder / "1-tea.json").write_text(json.dumps(item | {"code": "good tea"}))
+    old.unlink()
+    await builder.install_shipped()
+    assert [p.read_text() for p in (computer.home / "apps").glob("*.py")] == ["good tea"]
+    assert [b["lesson"] for p, b in seen if p == "/lessons"] == ["Round at the end."]
+
+
+async def test_an_update_that_fails_here_keeps_the_version_that_works(site, shipped):
+    shipped("good")
+    client, computer, _, _, builder = site()
+    await builder.install_shipped()
+    shipped("bad two", "2")
+    await builder.install_shipped()
+    assert (computer.home / "apps" / "water.py").read_text() == "good"
+    assert not (computer.home / "apps" / "water-2.py").exists()
+    assert [b["id"] for b in (await client.get("/api/state")).json()["builds"]] == ["1"]
+
+
+async def test_an_update_waits_while_a_visitor_has_the_computer_broken(site, shipped):
+    shipped("good")
+    client, computer, _, _, builder = site()
+    await builder.install_shipped()
+    await client.post("/api/demo/break")
+    (computer.home / "apps" / "water.py").unlink()  # the damage took the app too
+    shipped("good two", "2")
+    with pytest.raises(RuntimeFailed):
+        await builder.install_shipped()
+    await client.post("/api/demo/rewind")
+    await builder.install_shipped()
+    assert (computer.home / "apps" / "water-2.py").read_text() == "good two"
+
+
+async def test_an_update_cut_short_twice_does_not_delete_what_it_installed(site, shipped):
+    shipped("good")
+    client, computer, _, _, builder = site()
+    await builder.install_shipped()
+    shipped("good two", "2")
+    done = json.loads(builder._shipped.read_text())
+    (computer.home / "apps" / "water.py").rename(computer.home / "apps" / "water-2.py")
+    done["1-water"] |= {"slug": "water-2", "build": "2", "half": True, "old": ["water"]}
+    builder._shipped.write_text(json.dumps(done))
+    await builder.install_shipped()
+    apps = {p.name: p.read_text() for p in (computer.home / "apps").glob("*.py")}
+    assert apps == {"water.py": "good two"}
 
 
 async def test_a_shipped_app_that_fails_here_leaves_nothing_behind(site, shipped):
