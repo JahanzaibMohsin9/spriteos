@@ -104,6 +104,32 @@ def manifest() -> dict[str, str]:
     }
 
 
+def contents() -> dict[str, str | None]:
+    """Every file in the home folder as text, or None for one that is not text."""
+    found: dict[str, str | None] = {}
+    for path in sorted(settings.home.rglob("*")):
+        if path.is_file() and "__pycache__" not in path.parts:
+            raw = path.read_bytes()
+            try:
+                text = raw.decode("utf-8") if len(raw) <= 200_000 else None
+            except UnicodeDecodeError:
+                text = None
+            found[path.relative_to(settings.home).as_posix()] = text
+    return found
+
+
+def put_back(name: str, text: str | None) -> None:
+    """Make one file what it was in a save point. None means it was not there."""
+    path = (settings.home / name).resolve()
+    if path.parent not in (settings.home.resolve(), apps_dir().resolve()):
+        raise KeyError(name)
+    if text is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+
+
 async def run(program: Path, *args: str, stdin: str = "") -> object:
     if not program.exists():
         raise ProgramError(f"{program.name} is missing")

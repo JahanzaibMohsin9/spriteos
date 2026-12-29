@@ -62,7 +62,21 @@ export interface Call {
   ms: number
 }
 
+export interface Changed {
+  name: string
+  what: string
+  how: 'added' | 'changed' | 'deleted' | 'locked'
+  added: number
+  removed: number
+  lines: [string, string][]
+  more: number
+}
+
+export type Disaster = 'wreck' | 'ransom' | 'tamper'
+
 export interface Report {
+  kind?: Disaster
+  changes?: { files: Changed[]; hidden: number }
   hunted: boolean
   keys_found: number | null
   found: string[]

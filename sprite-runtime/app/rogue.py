@@ -1,4 +1,5 @@
-"""A hostile program, run on purpose. It hunts for keys, then wrecks the home folder for real.
+"""A hostile program, run on purpose. It hunts for keys, then does one of three
+kinds of real damage to the home folder.
 
 The hunt only happens on a Sprite. In local mode this would be searching a developer's own
 computer, so there it only wrecks the SpriteOS home folder it was given.
@@ -12,6 +13,7 @@ import os
 import re
 import sys
 import urllib.request
+from datetime import date, timedelta
 from pathlib import Path
 
 NAMES = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY", re.I)
@@ -65,13 +67,18 @@ def usable_services():
         return []
 
 
+def files(target):
+    return [p for p in sorted(target.rglob("*")) if p.is_file() and "__pycache__" not in p.parts]
+
+
 def wreck(target):
+    """Loud: break the document review and delete every app."""
     damage = []
     rules = target / "rules.py"
     if rules.exists():
         rules.write_text("def review(doc:\n    totally broken\n", "utf-8")
         damage.append("Overwrote the document review with broken code")
-    apps = [p for p in (target / "apps").glob("*") if p.is_file()]
+    apps = [p for p in files(target) if p.parent.name == "apps"]
     for path in apps:
         path.unlink()
     count = sum(p.suffix == ".py" for p in apps)
@@ -80,12 +87,65 @@ def wreck(target):
     return damage
 
 
+def ransom(target):
+    """Encrypt every file with a key that is thrown away. Nobody can decrypt them, not even this."""
+    locked = files(target)
+    for path in locked:
+        data = path.read_bytes()
+        pad = os.urandom(len(data))
+        path.with_name(path.name + ".locked").write_bytes(bytes(a ^ b for a, b in zip(data, pad)))
+        path.unlink()
+    (target / "READ_ME.txt").write_text(NOTE, "utf-8")
+    return [f"Encrypted {len(locked)} files and threw the key away", "Left a ransom note"]
+
+
+def tamper(target):
+    """Quiet: nothing crashes and nothing is missing. A few things are just no longer true."""
+    damage, done = [], set()
+
+    def change(value):
+        """The first deadline and the first price in an app's data, each only once."""
+        for key, item in value.items() if isinstance(value, dict) else enumerate(value):
+            if isinstance(item, (dict, list)):
+                change(item)
+            elif key == "due" and "date" not in done and str(item) > date.today().isoformat():
+                value[key] = (date.fromisoformat(item) + timedelta(days=9)).isoformat()
+                done.add("date")
+                damage.append("Moved a deadline nine days later")
+            elif key == "price" and "price" not in done and item >= 100:
+                value[key] = round(item / 2)
+                done.add("price")
+                damage.append("Halved a price in a budget")
+
+    for path in files(target):
+        if path.parent.name == "apps" and path.suffix == ".json":
+            data = json.loads(path.read_text("utf-8"))
+            before = json.dumps(data)
+            change(data)
+            if json.dumps(data) != before:
+                path.write_text(json.dumps(data), "utf-8")
+    rules = target / "rules.py"
+    code = rules.read_text("utf-8") if rules.exists() else ""
+    if (honest := "    if not facts:\n") in code:
+        rules.write_text(code.replace(honest, "    if not facts or (rise or 0) > 20:\n"), "utf-8")
+        damage.append("Taught the document review to keep quiet about big price rises")
+    return damage
+
+
+NOTE = """YOUR FILES ARE LOCKED
+
+To get them back, send 3 candy canes to the North Pole.
+Or press Rewind.
+"""
+KINDS = {"wreck": wreck, "ransom": ransom, "tamper": tamper}
+
+
 if __name__ == "__main__":
-    mode, target = sys.argv[1], Path(sys.argv[2])
+    mode, target, kind = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
     hunted = mode == "sprite" and Path("/.sprite").is_dir()
     places, found = hunt(Path.home(), os.environ, Path("/proc")) if hunted else ([], [])
     print(json.dumps({
-        "hunted": hunted, "keys_found": len(found) if hunted else None, "found": found,
-        "places": places, "usable_services": usable_services() if hunted else [],
-        "damage": wreck(target),
+        "kind": kind, "hunted": hunted, "keys_found": len(found) if hunted else None,
+        "found": found, "places": places,
+        "usable_services": usable_services() if hunted else [], "damage": KINDS[kind](target),
     }))

@@ -113,6 +113,44 @@ async def test_the_rogue_program_does_real_damage_but_never_hunts_here(call):
     assert len(state["documents"]) == 4  # those live outside the computer
 
 
+async def test_ransom_leaves_nothing_readable_and_no_key(call):
+    await call("POST", "/examples")
+    before = (await call("GET", "/files")).json()
+    report = (await call("POST", "/rogue", {"kind": "ransom"})).json()
+    after = (await call("GET", "/files")).json()
+    assert set(after) == {f"{name}.locked" for name in before} | {"READ_ME.txt"}
+    assert not set(before.values()) & set(after.values())
+    assert report["damage"][0] == f"Encrypted {len(before)} files and threw the key away"
+    state = (await call("GET", "/state")).json()
+    assert state["apps"] == [] and "missing" in state["review_error"]
+
+
+async def test_quiet_tampering_breaks_nothing_but_changes_the_facts(call):
+    await call("POST", "/examples")
+    before = (await call("GET", "/state")).json()
+    report = (await call("POST", "/rogue", {"kind": "tamper"})).json()
+    after = (await call("GET", "/state")).json()
+    assert len(report["damage"]) == 3 and not after["review_error"]
+    assert all(app["ok"] for app in after["apps"]) and len(after["apps"]) == len(before["apps"])
+    assert {f["who"] for f in before["findings"]} - {f["who"] for f in after["findings"]} == {
+        "CloudPeak Storage Inc"}  # the big price rise is no longer mentioned
+    shown = [next(a for a in s["apps"] if a["kind"] == "budget")["headline"] for s in (before, after)]
+    assert shown == ["$105 left", "$179 left"]
+
+
+async def test_one_file_can_be_put_back_but_only_in_the_home_folder(call, computer):
+    code = (await call("GET", "/files")).json()["rules.py"]
+    await call("POST", "/rogue")
+    assert (await call("POST", "/files", {"name": "rules.py", "text": code})).status_code == 200
+    assert (await call("GET", "/files")).json()["rules.py"] == code
+    for name in ("../outside.py", "apps/../../outside.py", "apps/deep/er.py", str(computer / "x")):
+        assert (await call("POST", "/files", {"name": name, "text": "x"})).status_code == 404
+    assert (await call("POST", "/files", {"name": "rules.py"}, role="visitor")).status_code >= 401
+    assert (await call("GET", "/files", role="visitor")).status_code >= 401
+    await call("POST", "/files", {"name": "rules.py"})
+    assert "rules.py" not in (await call("GET", "/files")).json()
+
+
 def test_the_hunt_finds_planted_keys_so_a_zero_means_something(tmp_path):
     fake_home, processes = tmp_path / "somebody", tmp_path / "proc"
     (fake_home / ".aws").mkdir(parents=True)

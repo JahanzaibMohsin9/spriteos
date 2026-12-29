@@ -34,6 +34,14 @@ class Computer:
             return httpx.Response(200, json={
                 p.relative_to(self.home).as_posix(): p.read_text()
                 for p in self.home.rglob("*") if p.is_file()})
+        if request.url.path == "/files" and request.method == "GET":
+            return httpx.Response(200, json={
+                p.relative_to(self.home).as_posix(): p.read_text()
+                for p in self.home.rglob("*") if p.is_file()})
+        if request.url.path == "/files":
+            said = json.loads(request.content)
+            (self.home / said["name"]).write_text(said["text"])
+            return httpx.Response(200, json={})
         if request.url.path == "/rogue":
             (self.home / "rules.py").write_text("broken")
             return httpx.Response(200, json={"keys_found": 0, "damage": ["rules"]})
@@ -164,6 +172,66 @@ async def test_anyone_can_break_it_and_it_always_comes_back(make):
     await client.post("/api/demo/rewind")
 
 
+async def test_it_shows_exactly_what_changed_but_not_the_owners_things(make):
+    client, computer, _ = make()
+    (computer.home / "apps" / "salary.json").write_text('{"pay": 1}')
+    (computer.home / "apps" / "example-budget.json").write_text('{"price": 215}')
+    real = computer.handle
+
+    def tamper(request):
+        if request.url.path == "/rogue":
+            assert json.loads(request.content) == {"kind": "tamper"}
+            (computer.home / "apps" / "salary.json").write_text('{"pay": 2}')
+            (computer.home / "apps" / "example-budget.json").write_text('{"price": 108}')
+        return real(request)
+    client._transport.app.state.machine._http._transport = httpx.MockTransport(tamper)
+    seen = (await client.post("/api/demo/break", json={"kind": "tamper"})).json()
+    changes = seen["report"]["changes"]
+    assert [f["name"] for f in changes["files"]] == ["apps/example-budget.json", "rules.py"]
+    assert ["-", ' "price": 215'] in changes["files"][0]["lines"]
+    assert ["+", ' "price": 108'] in changes["files"][0]["lines"]
+    assert changes["hidden"] == 1
+    for text in (json.dumps(seen), (await client.get("/api/state")).text,
+                 (await client.get(f"/api/saves/{seen['save']}/changes")).text,
+                 (await client.post("/api/demo/rewind")).text):
+        assert "example-budget" in text or "files" in text
+        assert "salary" not in text
+    await signed_in(client)
+    assert "salary" in (await client.get("/api/state")).text
+
+
+async def test_the_owner_can_bring_back_one_file(make):
+    client, computer, _ = make()
+    await signed_in(client)
+    save = (await client.post("/api/saves")).json()["id"]
+    assert (await client.get(f"/api/saves/{save}/changes")).json() == {"files": [], "hidden": 0}
+    (computer.home / "rules.py").write_text("changed")
+    (computer.home / "apps" / "new.py").write_text("mine")
+    names = [f["name"] for f in (await client.get(f"/api/saves/{save}/changes")).json()["files"]]
+    assert names == ["apps/new.py", "rules.py"]
+    path = f"/api/saves/{save}/bring-back"
+    assert (await client.post(path, json={"name": "rules.py"})).status_code == 200
+    assert (computer.home / "rules.py").read_text() == "fine"
+    assert (computer.home / "apps" / "new.py").read_text() == "mine"
+    assert (await client.post(path, json={"name": "nope"})).status_code == 404
+    await client.delete("/api/session")
+    assert (await client.post(path, json={"name": "rules.py"})).status_code == 401
+
+
+async def test_visitors_may_only_tick_things_in_example_apps(make):
+    client, computer, _ = make()
+    tick = {"action": "toggle", "value": "0"}
+    assert (await client.post("/api/apps/example-habits", json=tick)).status_code == 200
+    assert computer.requests[-1] == ("owner", "POST", "/apps/example-habits")
+    assert (await client.post("/api/apps/salary", json=tick)).status_code == 401
+    for action in ("add", "remove"):
+        body = {"action": action, "value": "0"}
+        assert (await client.post("/api/apps/example-habits", json=body)).status_code == 401
+    codes = [(await client.post("/api/apps/example-habits", json=tick)).status_code
+             for _ in range(20)]
+    assert codes[-1] == 429
+
+
 async def test_it_rewinds_by_itself(make):
     client, computer, machine = make(DEMO_REWIND_AFTER_S=0.2)
     await client.post("/api/demo/break")
@@ -197,7 +265,7 @@ async def test_it_stays_awake_for_the_rewind_and_catches_up_after_a_sleep(make, 
     monkeypatch.setattr(machine.saves, "stay_awake", stay_awake)
     await client.post("/api/demo/break")
     await asyncio.sleep(0.05)
-    assert held == [120]
+    assert held == [150]
     real = time.time
     monkeypatch.setattr("app.machine.time.time", lambda: real() + 600)  # slept for ten minutes
     await asyncio.sleep(1.5)

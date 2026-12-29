@@ -130,6 +130,23 @@ async def get_manifest(_: Role) -> dict[str, str]:
     return home.manifest()
 
 
+@app.get("/files")
+async def get_files(_: Owner) -> dict:
+    """The home folder's text, for the control plane's own copy of each save point."""
+    return home.contents()
+
+
+class File(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    text: str | None = Field(None, max_length=200_000)
+
+
+@app.post("/files")
+async def put_file(body: File, _: Owner) -> dict:
+    home.put_back(body.name, body.text)
+    return {"name": body.name}
+
+
 @app.get("/state")
 async def state(role: Role) -> dict:
     """Everything on screen. Visitors only ever get what is marked as an example."""
@@ -263,12 +280,16 @@ async def app_source(slug: str, role: Role) -> dict:
     return {"source": home.source(slug)}
 
 
+class Rogue(BaseModel):
+    kind: Literal["wreck", "ransom", "tamper"] = "wreck"
+
+
 @app.post("/rogue")
-async def rogue(_: Owner) -> dict:
+async def rogue(_: Owner, body: Rogue = Rogue()) -> dict:
     """Really run the hostile program. The control plane saves first and rewinds after."""
     program = Path(__file__).with_name("rogue.py")
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-X", "utf8", str(program), settings.mode, str(settings.home),
+        sys.executable, "-X", "utf8", str(program), settings.mode, str(settings.home), body.kind,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), 30)

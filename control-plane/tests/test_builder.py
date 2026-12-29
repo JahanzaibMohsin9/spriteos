@@ -6,7 +6,8 @@ import httpx
 import pytest
 
 from app.builder import Builder
-from app.writer import Claude, WriterError
+from app import lend
+from app.writer import Claude, Lent, WriterError
 
 from .test_control_plane import make, signed_in  # noqa: F401
 
@@ -133,6 +134,29 @@ async def test_an_app_from_a_private_document_is_never_shown_to_visitors(site, d
     assert (await finished(client))["public"] is public
     assert claude.asked[0]["given"]["document"]["id"] == document
     assert next(b for p, b in seen if p == "/builds")["example"] is public
+
+
+async def test_claude_can_be_lent_and_taken_away(tmp_path, capsys, monkeypatch):
+    lent = Lent(tmp_path / "lent")
+    claude = Claude("opus", "medium", lent)
+    monkeypatch.setattr("app.writer.shutil.which", lambda _: None)
+    assert not await claude.ready()
+    (lent.folder / "lender").touch()
+    assert await claude.ready()
+    asking = asyncio.create_task(claude.plan("Count water", {}))
+    await asyncio.sleep(0.1)
+    lend.wait(lent.folder)
+    question = json.loads(capsys.readouterr().out)
+    assert "Count water" in question["text"]
+    assert question["args"][question["args"].index("--tools") + 1] == ""
+    reply = tmp_path / "reply.json"
+    reply.write_text(json.dumps({"stdout": json.dumps({"structured_output": {"name": "Water"}})}))
+    lend.answer(lent.folder, question["name"], reply)
+    assert await asking == {"name": "Water"}
+    assert [p.name for p in lent.folder.iterdir()] == ["lender"]
+    monkeypatch.setattr("app.writer.LENDER_GONE_S", -1)
+    with pytest.raises(WriterError, match="went away"):
+        await lent.ask({"args": [], "text": ""}, 5)
 
 
 async def test_visitors_never_see_a_lesson_from_a_private_build(site):

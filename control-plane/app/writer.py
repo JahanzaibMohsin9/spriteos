@@ -9,11 +9,16 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import tempfile
 import time
 from datetime import date
+from pathlib import Path
+
+LENDER_GONE_S = 45
+THINKING_S = 290
 
 RULES = """\
 You write tiny personal apps for SpriteOS. An app is ONE Python 3 file using only the standard \
@@ -71,9 +76,71 @@ class WriterError(RuntimeError):
     pass
 
 
+def claude_args(model: str, effort: str, rules: str, shape: dict) -> list[str]:
+    """Answer in text, in this shape, with every tool switched off and nothing kept."""
+    return ["-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
+            "--model", model, "--effort", effort, "--system-prompt", rules,
+            "--output-format", "json", "--json-schema", json.dumps(shape)]
+
+
+def read_answer(stdout: str, stderr: str = "") -> dict:
+    try:
+        reply = json.loads(stdout)
+    except ValueError:
+        reply = {}
+    answer = reply.get("structured_output")
+    if reply.get("is_error") or not isinstance(answer, dict):
+        why = str(reply.get("result") or stderr or "no answer").strip()[:200]
+        raise WriterError(f"Claude did not answer: {why}")
+    return answer
+
+
+class Lent:
+    """Claude on the owner's own computer, lent to this server while they allow it.
+
+    Questions are left in a folder. `app.lend` hands them to whoever can run a command on this
+    machine, which is only the owner, and leaves the answers beside them. So the sign-in to Claude
+    never has to be on a server at all.
+    """
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        folder.mkdir(parents=True, exist_ok=True)
+
+    def here(self) -> bool:
+        """Has it asked for work lately, or is it thinking right now?"""
+        def age(path: Path) -> float:
+            try:
+                return time.time() - path.stat().st_mtime
+            except OSError:
+                return float("inf")
+        return age(self.folder / "lender") < LENDER_GONE_S or any(
+            age(taken) < THINKING_S for taken in self.folder.glob("*.taken"))
+
+    async def ask(self, question: dict, seconds: float) -> dict:
+        name = secrets.token_hex(8)
+        asked, answered = (self.folder / f"{name}.{end}" for end in ("ask", "answer"))
+        ready = self.folder / f"{name}.tmp"
+        ready.write_text(json.dumps(question), "utf-8")
+        ready.rename(asked)  # so it is never read half-written
+        try:
+            until = time.time() + seconds
+            while time.time() < until:
+                if answered.exists():
+                    said = json.loads(answered.read_text("utf-8"))
+                    return read_answer(said["stdout"], said.get("stderr", ""))
+                if not self.here():
+                    raise WriterError("The computer that lends Claude went away.")
+                await asyncio.sleep(0.3)
+            raise WriterError("Claude took too long to answer.")
+        finally:
+            for left in self.folder.glob(f"{name}.*"):
+                left.unlink(missing_ok=True)
+
+
 class Claude:
-    def __init__(self, model: str, effort: str) -> None:
-        self._model, self._effort = model, effort
+    def __init__(self, model: str, effort: str, lent: Lent | None = None) -> None:
+        self._model, self._effort, self._lent = model, effort, lent
         self._checked: tuple[float, bool] = (float("-inf"), False)
 
     @staticmethod
@@ -91,7 +158,9 @@ class Claude:
                                   capture_output=True, timeout=seconds, env=self._env())
 
     async def ready(self) -> bool:
-        """Is somebody signed in? Asked at most twice a minute."""
+        """Is Claude signed in here, or lent? Asked at most twice a minute."""
+        if self._lent and self._lent.here():
+            return True
         at, known = self._checked
         if time.monotonic() - at > 30:
             try:
@@ -103,23 +172,14 @@ class Claude:
         return known
 
     async def _ask(self, rules: str, request: str, shape: dict) -> dict:
-        args = ["-p", "--safe-mode", "--tools", "", "--strict-mcp-config",
-                "--no-session-persistence", "--model", self._model, "--effort", self._effort,
-                "--system-prompt", rules, "--output-format", "json",
-                "--json-schema", json.dumps(shape)]
+        args = claude_args(self._model, self._effort, rules, shape)
+        if self._lent and self._lent.here():
+            return await self._lent.ask({"args": args, "text": request}, 300)
         try:
             done = await asyncio.to_thread(self._run, args, request, 240)
         except subprocess.TimeoutExpired as exc:
             raise WriterError("Claude took longer than four minutes.") from exc
-        try:
-            reply = json.loads(done.stdout)
-        except ValueError:
-            reply = {}
-        answer = reply.get("structured_output")
-        if reply.get("is_error") or not isinstance(answer, dict):
-            why = str(reply.get("result") or done.stderr or "no answer").strip()[:200]
-            raise WriterError(f"Claude did not answer: {why}")
-        return answer
+        return read_answer(done.stdout, done.stderr)
 
     async def plan(self, request: str, given: dict) -> dict:
         state = "app as it is now, with the owner's data" if given.get("app") else "new app"

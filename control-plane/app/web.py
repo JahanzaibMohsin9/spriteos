@@ -14,12 +14,13 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import changes
 from .auth import COOKIE, SESSION_S, Limiter, Sessions, Signer
 from .builder import Builder, Writer
 from .config import Settings
 from .machine import Machine, RuntimeFailed
 from .saves import SaveError, make_saves
-from .writer import Claude
+from .writer import Claude, Lent
 
 
 def create_app(settings: Settings | None = None,
@@ -29,9 +30,11 @@ def create_app(settings: Settings | None = None,
     signer = Signer(settings.data)
     sessions = Sessions(settings.data, settings.owner_key.get_secret_value())
     machine = Machine(settings, signer, make_saves(settings), runtime_transport)
-    builder = Builder(machine, writer or Claude(settings.builder_model, settings.builder_effort))
+    builder = Builder(machine, writer or Claude(
+        settings.builder_model, settings.builder_effort, Lent(settings.data / "lent")))
     sign_ins, questions = Limiter(8, 300), Limiter(12, 60)
     all_questions, demos = Limiter(40, 60), Limiter(settings.demo_per_day, 86_400)
+    ticks, all_ticks, looks = Limiter(20, 60), Limiter(60, 60), Limiter(30, 60)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -123,9 +126,11 @@ def create_app(settings: Settings | None = None,
 
     @app.get("/api/state")
     async def state(who: Who) -> dict:
-        found = {"role": who, "sign_in": sessions.enabled, "demo": machine.demo, "now": time.time(),
+        found = {"role": who, "sign_in": sessions.enabled, "demo": machine.demo_for(who == "owner"),
+                 "now": time.time(),
                  "activity": machine.activity(), "builds": builder.seen_by(who == "owner"),
-                 "can_build": who == "owner" and await builder.writer.ready(), "computer": None, "saves": [], "problem": None}
+                 "can_build": who == "owner" and await builder.writer.ready(),
+                 "computer": None, "saves": [], "problem": None}
         try:
             found["computer"] = await machine.ask("GET", "/state", role=who)
             found["saves"] = (await machine.list_saves())[:40]
@@ -148,8 +153,11 @@ def create_app(settings: Settings | None = None,
 
     # -- the demo anyone may run -----------------------------------------------------
 
+    class Disaster(BaseModel):
+        kind: Literal["wreck", "ransom", "tamper"] = "wreck"
+
     @app.post("/api/demo/break")
-    async def break_it(who: Who) -> dict:
+    async def break_it(who: Who, body: Disaster | None = None) -> dict:
         since = time.time() - machine.demo.get("finished_at", 0)
         if who != "owner":
             if since < settings.demo_gap_s:
@@ -157,11 +165,19 @@ def create_app(settings: Settings | None = None,
                 raise HTTPException(429, f"Someone just did this. Try again in {wait} seconds.")
             if not demos.allow():
                 raise HTTPException(429, "That is all for today. It works again tomorrow.")
-        return await machine.break_it()
+        await machine.break_it((body or Disaster()).kind)
+        return machine.demo_for(who == "owner")
 
     @app.post("/api/demo/rewind")
-    async def rewind_demo() -> dict:
-        return await machine.rewind_demo()
+    async def rewind_demo(who: Who) -> dict:
+        await machine.rewind_demo()
+        return machine.demo_for(who == "owner")
+
+    @app.get("/api/saves/{save_id}/changes")
+    async def look_back(save_id: str, request: Request, who: Who) -> dict:
+        if who != "owner" and not looks.allow(address(request)):
+            raise HTTPException(429, "Too many at once. Try again in a minute.")
+        return changes.seen_by(await machine.changes(save_id), who == "owner")
 
     # -- the owner's changes ---------------------------------------------------------
 
@@ -206,8 +222,14 @@ def create_app(settings: Settings | None = None,
         action: Literal["add", "toggle", "remove"]
         value: str = Field(max_length=200)
 
-    @app.post("/api/apps/{slug}", dependencies=OwnerOnly)
-    async def act(slug: str, body: Action) -> dict:
+    @app.post("/api/apps/{slug}")
+    async def act(slug: str, body: Action, request: Request, who: Who) -> dict:
+        """Visitors may tick things off in the example apps. Typing and removing are the owner's."""
+        if who != "owner":
+            if body.action != "toggle" or not slug.startswith("example-"):
+                raise HTTPException(401, "Sign in as the owner to do this.")
+            if not (ticks.allow(address(request)) and all_ticks.allow()):
+                raise HTTPException(429, "That was a lot of ticking. Try again in a minute.")
         return await machine.change("POST", f"/apps/{slug}", body.model_dump())
 
     @app.delete("/api/apps/{slug}", dependencies=OwnerOnly)
@@ -224,6 +246,13 @@ def create_app(settings: Settings | None = None,
     @app.post("/api/saves/{save_id}/rewind", dependencies=OwnerOnly)
     async def rewind(save_id: str) -> dict:
         return await machine.rewind(save_id)
+
+    class OneFile(BaseModel):
+        name: str = Field(min_length=1, max_length=120)
+
+    @app.post("/api/saves/{save_id}/bring-back", dependencies=OwnerOnly)
+    async def bring_back(save_id: str, body: OneFile) -> dict:
+        return await machine.bring_back(save_id, body.name)
 
     if (settings.static / "index.html").exists():
         app.mount("/", StaticFiles(directory=settings.static, html=True))

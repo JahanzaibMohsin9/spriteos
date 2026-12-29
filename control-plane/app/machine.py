@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from . import changes
 from .auth import Signer
 from .config import Settings
 from .saves import FRESH, Asleep, SaveError, Saves
@@ -38,6 +39,8 @@ class Machine:
         self.data = settings.data
         settings.data.mkdir(parents=True, exist_ok=True)
         self._manifests = settings.data / "manifests.json"
+        self._copies = settings.data / "copies"  # the home folder's text at each save point
+        self._copies.mkdir(exist_ok=True)
         self._activity = settings.data / "activity.json"
         self._demo_file = settings.data / "demo.json"
         self._listed: tuple[float, list[dict]] | None = None
@@ -99,12 +102,44 @@ class Machine:
         return self._listed[1]
 
     async def _save(self, comment: str) -> str:
-        manifest = await self.ask("GET", "/manifest")
+        manifest, files = await asyncio.gather(
+            self.ask("GET", "/manifest"), self.ask("GET", "/files", role="owner"))
         save_id = await self.saves.create(comment)
         self._listed = None
+        self._keep_copy(save_id, files)
         known = self._read(self._manifests, {}) | {save_id: manifest}
         self._manifests.write_text(json.dumps(dict(list(known.items())[-60:])), "utf-8")
         return save_id
+
+    def _keep_copy(self, save_id: str, files: dict) -> None:
+        (self._copies / f"{save_id}.json").write_text(json.dumps(files), "utf-8")
+        for old in sorted(self._copies.glob("*.json"))[:-60]:
+            old.unlink()
+
+    def _copy(self, save_id: str) -> dict:
+        files = self._read(self._copies / f"{save_id}.json", None)
+        if files is None:
+            raise RuntimeFailed(404, "This save point is from before changes were recorded.")
+        return files
+
+    async def changes(self, save_id: str) -> list[dict]:
+        """What is different now, compared with a save point. This only looks."""
+        if save_id not in {s["id"] for s in await self.list_saves()}:
+            raise RuntimeFailed(404, "That save point does not exist.")
+        return changes.compare(self._copy(save_id), await self.ask("GET", "/files", role="owner"))
+
+    async def bring_back(self, save_id: str, name: str) -> dict:
+        """Put one file back as it was in a save point, and leave everything else alone."""
+        files = self._copy(save_id)
+        now = await self.ask("GET", "/files", role="owner")
+        if name not in files and name not in now:
+            raise RuntimeFailed(404, "That file is in neither version.")
+        if name in files and files[name] is None:
+            raise RuntimeFailed(409, "That file is not text, so only a full rewind brings it back.")
+        done = await self.change("POST", "/files", {"name": name, "text": files.get(name)},
+                                 save_as="Before bringing one file back")
+        self.note("Brought one file back", save=save_id)
+        return done
 
     async def save(self, comment: str) -> str:
         async with self._lock:
@@ -217,23 +252,33 @@ class Machine:
         self._demo_file.write_text(json.dumps(demo), "utf-8")
         return demo
 
-    async def break_it(self) -> dict:
+    async def break_it(self, kind: str = "wreck") -> dict:
         """Save, then let a hostile program loose. A rewind always follows, asked for or not."""
         async with self._lock:
             self._must_be_whole()
             manifest = await self.ask("GET", "/manifest")
             latest = next(iter(await self.saves.list()), None)
-            if latest and self._read(self._manifests, {}).get(latest["id"]) == manifest:
+            if (latest and self._read(self._manifests, {}).get(latest["id"]) == manifest
+                    and (self._copies / f"{latest['id']}.json").exists()):
                 save_id = latest["id"]  # nothing changed since, so that one will do
             else:
                 save_id = await self._save("Before the rogue program")
             self._set_demo(phase="breaking", save=save_id)
             self._schedule_rewind(self._settings.demo_rewind_after_s)
-            report = await self.ask("POST", "/rogue", role="owner")
+            report = await self.ask("POST", "/rogue", {"kind": kind}, role="owner")
+            report["changes"] = changes.compare(
+                self._copy(save_id), await self.ask("GET", "/files", role="owner"))
             self.note("A rogue program ran", keys_found=report["keys_found"])
             return self._set_demo(
                 phase="broken", save=save_id, report=report,
                 rewinds_at=time.time() + self._settings.demo_rewind_after_s)
+
+    def demo_for(self, owner: bool) -> dict:
+        report = self.demo.get("report")
+        if not report or "changes" not in report:
+            return self.demo
+        return self.demo | {"report": report | {
+            "changes": changes.seen_by(report["changes"], owner)}}
 
     async def rewind_demo(self) -> dict:
         async with self._lock:

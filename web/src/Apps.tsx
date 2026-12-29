@@ -72,7 +72,7 @@ function AppCard(
                     <input
                       type="checkbox"
                       checked={row.done ?? false}
-                      disabled={!owner || busy}
+                      disabled={busy || !(owner || app.example)}
                       onChange={() => act('toggle', String(i))}
                     />
                     <span>{row.text}</span>
@@ -234,7 +234,7 @@ export function Apps({ state, refresh }: { state: State } & Refresh) {
         )}
         <p>
           Each app is one small Python program with its own data file, stored on this computer.
-          {!owner && ' Only the owner can change them.'}
+          {!owner && ' Tick something off. Then break the computer, rewind it, and see if your tick survived.'}
         </p>
       </div>
       {state.can_build && !state.builds.some(isBusy) && <Composer refresh={refresh} />}
