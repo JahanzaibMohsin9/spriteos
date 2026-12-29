@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { api, isBroken, type Answer, type Finding, type State } from './api'
 import { WrittenHere } from './Builds'
 import { clockOf, dayOf, daysUntil, longDay, plural, seconds, sentence, shortDate, title } from './format'
@@ -43,9 +43,21 @@ const TRY = {
   sprite: [RETURNS, 'Why did my online backup get more expensive?'],
 }
 
-function Ask({ state }: { state: State }) {
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((done, failed) => {
+    const reader = new FileReader()
+    reader.onload = () => done(String(reader.result).split(',')[1] ?? '')
+    reader.onerror = () => failed(new Error('Could not read the recording.'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+function Ask({ state, deepgram }: { state: State; deepgram: boolean }) {
   const [text, setText] = useState('')
   const [answer, setAnswer] = useState<Answer | null>(null)
+  const [recording, setRecording] = useState(false)
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const chunksRef = useRef<Blob[]>([])
   const { busy, error, run } = useAction()
   const ask = (question: string) =>
     run(async () => {
@@ -55,6 +67,38 @@ function Ask({ state }: { state: State }) {
   function submit(event: FormEvent) {
     event.preventDefault()
     void ask(text)
+  }
+  async function toggleMic() {
+    if (recording && recorderRef.current) {
+      recorderRef.current.stop()
+      setRecording(false)
+      return
+    }
+    await run(async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const rec = new MediaRecorder(stream)
+      chunksRef.current = []
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data)
+      }
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' })
+        void run(async () => {
+          const data = await blobToBase64(blob)
+          const heard = await api<{ transcript: string }>('POST', '/listen', {
+            data,
+            content_type: blob.type || 'audio/webm',
+          })
+          if (!heard.transcript) throw new Error('No speech was heard. Try again.')
+          setText(heard.transcript)
+          setAnswer(await api<Answer>('POST', '/ask', { text: heard.transcript }))
+        })
+      }
+      recorderRef.current = rec
+      rec.start()
+      setRecording(true)
+    })
   }
   const known = (id: string) =>
     state.computer?.findings
@@ -76,6 +120,11 @@ function Ask({ state }: { state: State }) {
           maxLength={200}
           required
         />
+        {deepgram && (
+          <button type="button" className="quiet" disabled={busy && !recording} onClick={() => void toggleMic()}>
+            {recording ? 'Stop' : 'Speak'}
+          </button>
+        )}
         <button className="button" disabled={busy}>
           {busy ? 'Searching' : 'Search'}
         </button>
@@ -166,6 +215,41 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
   const { role, computer } = state
   const findings = computer?.findings ?? []
   const apps = computer?.apps ?? []
+  const deepgram = Boolean(computer?.services.some((s) => s.id === 'deepgram' && s.state === 'connected'))
+  const [speaking, setSpeaking] = useState(false)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const voice = useAction()
+
+  async function toggleListen() {
+    if (speaking && audioRef.current) {
+      audioRef.current.pause()
+      audioRef.current = null
+      setSpeaking(false)
+      return
+    }
+    await voice.run(async () => {
+      const reply = await fetch('/api/speak', { method: 'POST', credentials: 'same-origin' })
+      if (!reply.ok) {
+        const body = await reply.json().catch(() => ({}))
+        throw new Error(typeof body.detail === 'string' ? body.detail : `Voice answered ${reply.status}.`)
+      }
+      const url = URL.createObjectURL(await reply.blob())
+      const audio = new Audio(url)
+      audioRef.current = audio
+      audio.onended = () => {
+        URL.revokeObjectURL(url)
+        audioRef.current = null
+        setSpeaking(false)
+      }
+      audio.onerror = () => {
+        URL.revokeObjectURL(url)
+        audioRef.current = null
+        setSpeaking(false)
+      }
+      setSpeaking(true)
+      await audio.play()
+    })
+  }
   const nothing =
     !apps.length && !computer?.documents.length && !computer?.documents_loading
   const broken = isBroken(state)
@@ -207,7 +291,20 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
       ) : (
         <div className="desk">
           <section className="needs">
-            <h2>Deadlines and price rises</h2>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+              <h2>Deadlines and price rises</h2>
+              {deepgram && !broken && findings.length > 0 && (
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={voice.busy && !speaking}
+                  onClick={() => void toggleListen()}
+                >
+                  {speaking ? 'Stop' : voice.busy ? 'Reading' : 'Listen'}
+                </button>
+              )}
+            </div>
+            <Problem>{voice.error}</Problem>
             <Problem>{computer?.documents_error}</Problem>
             {computer?.review_error ? (
               <div className="broken-part">
@@ -238,7 +335,7 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
             <WrittenHere state={state} />
           </section>
           <div className="side">
-            <Ask state={state} />
+            <Ask state={state} deepgram={deepgram} />
             <section className="tiles">
               <h2>Apps</h2>
               {apps.length === 0 &&

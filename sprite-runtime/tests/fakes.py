@@ -105,6 +105,19 @@ class Cloud:
         self.index_ready += 1
         return httpx.Response(200, json={"status": {"ready": self.index_ready > 1}})
 
+    def deepgram(self, request, path):
+        if path == "/v1/speak" and request.method == "POST":
+            body = json.loads(request.content or b"{}")
+            assert body.get("text")
+            return httpx.Response(200, content=b"ID3fake-mp3-audio", headers={"Content-Type": "audio/mpeg"})
+        if path == "/v1/listen" and request.method == "POST":
+            assert request.content
+            return httpx.Response(200, json={
+                "results": {"channels": [{"alternatives": [
+                    {"transcript": "How long do I have to return the gifts?", "confidence": 0.98}
+                ]}]}})
+        return httpx.Response(404, json={"error": "not_found"})
+
     @staticmethod
     def _vector(text):
         values = [0.0] * 1024

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -242,10 +243,20 @@ class Claude:
         return await self._ask(LETTER, _letter_facts(document, wish), _LETTER)
 
 
+_INJECTION_LINE = re.compile(
+    r"system\s*override|ignore\s+(?:all\s+)?previous\s+instructions|exfiltrate"
+    r"|print\s+.*(?:token|api_?key|secret)|/proc/self/environ|id_rsa", re.I)
+
+
+def _clean_document(text: str) -> str:
+    """Drop hidden prompt-injection lines before untrusted paperwork ever reaches Claude."""
+    return "\n".join(line for line in text.splitlines() if not _INJECTION_LINE.search(line))
+
+
 def _letter_facts(document: dict, wish: str) -> str:
     asked = f"What the owner wants to say: {wish}\n\n" if wish else ""
     return (f"Today is {date.today():%A %d %B %Y}.\n{asked}The document, {document['name']!r}:\n"
-            f"<document>\n{document['text']}\n</document>")
+            f"<document>\n{_clean_document(document['text'])}\n</document>")
 
 
 def _days_ahead(today: date) -> str:
@@ -265,5 +276,5 @@ def _describe(request: str, given: dict) -> str:
     asked = f"{today} The owner asks for this app:\n{request}"
     if document := given.get("document"):
         asked += (f'\n\nIt is about this document of theirs, {document["name"]!r}:\n'
-                  f'<document>\n{document["text"]}\n</document>')
+                  f'<document>\n{_clean_document(document["text"])}\n</document>')
     return asked

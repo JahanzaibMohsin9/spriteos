@@ -13,6 +13,7 @@ export function Connections({ state }: { state: State }) {
   if (!computer) return <main />
   const keys = computer.secrets_in_env
   const local = computer.mode === 'local'
+  const deepgram = computer.services.some((s) => s.id === 'deepgram' && s.state === 'connected')
   return (
     <main>
       <div className="page-head">
@@ -20,7 +21,9 @@ export function Connections({ state }: { state: State }) {
         <p>
           {local
             ? 'This is local mode. Documents are files and search matches words, so nothing here calls Box or Pinecone.'
-            : 'This computer uses Box and Pinecone without holding a key for either. Sprites adds the key to each request after it has left the machine.'}
+            : deepgram
+              ? 'This computer uses Box, Pinecone and Deepgram without holding a key for any of them. Sprites adds the key to each request after it has left the machine.'
+              : 'This computer uses Box and Pinecone without holding a key for either. Sprites adds the key to each request after it has left the machine.'}
         </p>
       </div>
       <div className="split">
@@ -32,8 +35,8 @@ export function Connections({ state }: { state: State }) {
                 <span>
                   <b>{s.name}</b> {s.use}
                 </span>
-                <span className="status" data-state={s.state}>
-                  {STATES[s.state]}
+                <span className="status" data-state={s.optional && s.state === 'missing' ? 'local' : s.state}>
+                  {s.optional && s.state === 'missing' ? 'Optional, not connected' : STATES[s.state]}
                 </span>
               </li>
             ))}

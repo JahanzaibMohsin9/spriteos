@@ -7,6 +7,7 @@ import { Problem, useAction } from './ui'
 const SHOW_RESULT_S = 180
 const SERVICES: Record<string, string> = {
   box: 'Box',
+  deepgram: 'Deepgram',
   github: 'GitHub',
   pinecone: 'Pinecone',
 }

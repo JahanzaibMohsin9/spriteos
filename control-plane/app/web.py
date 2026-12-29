@@ -4,6 +4,7 @@ It runs outside that Sprite and holds what the Sprite must never have: the Sprit
 key that signs requests, and the owner's sign-in.
 """
 
+import base64
 import logging
 import time
 from contextlib import asynccontextmanager, contextmanager
@@ -27,6 +28,7 @@ from .writer import Claude, Lent, WriterError
 log = logging.getLogger(__name__)
 PLAYS_PER_HOUR = 20
 BIGGEST_PDF = 8_000_000  # as base64, so 6 MB
+BIGGEST_AUDIO = 2_500_000  # as base64, so ~1.8 MB short spoken question
 
 
 def create_app(settings: Settings | None = None,
@@ -67,16 +69,21 @@ def create_app(settings: Settings | None = None,
             origin is not None and origin.split("://")[-1] != request.headers.get("host"))
         if request.method not in ("GET", "HEAD") and foreign:
             return JSONResponse({"detail": "This request came from another site."}, 403)
-        # Only a PDF from the owner is big. Anything else is turned away before it is read.
+        # Only a PDF from the owner or a short spoken question is big. Anything else is turned away early.
         size = request.headers.get("content-length", "0")
-        most = BIGGEST_PDF if request.url.path == "/api/pdf" and role(request) == "owner" else 100_000
+        if request.url.path == "/api/pdf" and role(request) == "owner":
+            most = BIGGEST_PDF
+        elif request.url.path == "/api/listen":
+            most = BIGGEST_AUDIO
+        else:
+            most = 100_000
         if "transfer-encoding" in request.headers or not size.isdigit() or int(size) > most:
             return JSONResponse({"detail": "That is too big."}, 413)
         reply = await call_next(request)
         reply.headers.update({
             "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-                                       "img-src 'self' data:; frame-ancestors 'none'",
+                                       "img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'",
         })
         if request.url.path.startswith("/api/"):
             reply.headers["Cache-Control"] = "no-store"
@@ -168,6 +175,42 @@ def create_app(settings: Settings | None = None,
         if who != "owner" and not (questions.allow(address(request)) and all_questions.allow()):
             raise HTTPException(429, "Too many questions at once. Try again in a minute.")
         return await machine.ask("POST", "/ask", body.model_dump(), role=who)
+
+    class SpokenAudio(BaseModel):
+        data: str = Field(min_length=16, max_length=2_400_000)
+        content_type: str = Field("audio/webm", max_length=60)
+
+    @app.post("/api/listen")
+    async def listen(body: SpokenAudio, request: Request, who: Who) -> dict:
+        if who != "owner" and not (questions.allow(address(request)) and all_questions.allow()):
+            raise HTTPException(429, "Too many voice requests at once. Try again in a minute.")
+        return await machine.ask("POST", "/listen", body.model_dump(), role=who)
+
+    @app.post("/api/speak")
+    async def speak(request: Request, who: Who) -> Response:
+        """Read the caller's visible deadlines and price rises aloud via Deepgram Aura-2."""
+        if who != "owner" and not (questions.allow(address(request)) and all_questions.allow()):
+            raise HTTPException(429, "Too many voice requests at once. Try again in a minute.")
+        snap = await machine.look(who)
+        findings = snap.get("findings") or []
+        if not findings:
+            brief = "Nothing in your documents needs a decision right now."
+        else:
+            parts = []
+            for f in findings[:5]:
+                bits = []
+                for fact in f.get("facts", []):
+                    if fact.get("kind") == "rise":
+                        bits.append(f"up {fact['percent']} percent")
+                    elif fact.get("kind") == "date":
+                        bits.append(f"{fact['label']} on {fact['due']}")
+                    elif fact.get("kind") == "injection":
+                        bits.append("contained a hidden instruction that was ignored")
+                parts.append(f"{f.get('who', 'Document')}: {', '.join(bits)}.")
+            brief = f"You have {len(findings)} documents to review. " + " ".join(parts)
+        said = await machine.ask("POST", "/speak", {"text": brief[:1100]}, role=who)
+        audio = base64.b64decode(said["audio_base64"])
+        return Response(content=audio, media_type=said.get("content_type", "audio/mpeg"))
 
     @app.get("/api/apps/{slug}/source")
     async def app_source(slug: str, who: Who) -> dict:

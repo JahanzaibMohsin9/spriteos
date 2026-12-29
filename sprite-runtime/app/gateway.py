@@ -18,7 +18,7 @@ import httpx
 log = logging.getLogger(__name__)
 GATEWAY = "http://sprite.internal/v1/gateway"
 _LISTING_TTL_S = 15
-_PASSING = (502, 503, 504)
+_PASSING = (500, 502, 503, 504)
 _RETRY_AFTER_S = 0.4
 # Seen live: right after a Sprite is restored, the first request can hang for 15 seconds and then
 # answer or fail, while a normal one takes under a second. So the first try is given up early.

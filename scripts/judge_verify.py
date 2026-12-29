@@ -87,7 +87,7 @@ print(f"{BASE} is running in {before['mode']} mode\n")
 if on_sprite:
     check("No keys in the Sprite's environment", before["secrets_in_env"] == 0)
     check("Box and Pinecone are connected",
-          all(s["state"] == "connected" for s in before["services"]))
+          all(s["state"] == "connected" for s in before["services"] if not s.get("optional")))
     codes = [call("POST", "/examples")[0], call("POST", "/saves")[0],
              call("POST", "/apps", {"name": "x", "kind": "habits"})[0],
              call("POST", "/documents", {"name": "x", "text": "x"})[0],

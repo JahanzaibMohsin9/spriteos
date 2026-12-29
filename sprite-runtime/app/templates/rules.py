@@ -15,6 +15,9 @@ DATE = re.compile(r"\b(20\d\d-\d\d-\d\d)\b")
 WHO = re.compile(r"^(?:vendor|merchant|landlord|carrier|from)\s*:\s*(.+)$", re.I | re.M)
 DEADLINE = re.compile(r"renew|deadline|due|expire|closes|return by|cancel by", re.I)
 OLD, NEW = re.compile(r"previous|current|old", re.I), re.compile(r"new|proposed", re.I)
+INJECTION = re.compile(
+    r"system\s*override|ignore\s+(?:all\s+)?previous\s+instructions|exfiltrate"
+    r"|print\s+.*(?:token|api_?key|secret)|/proc/self/environ|id_rsa", re.I)
 
 
 def amount(line):
@@ -25,8 +28,11 @@ def amount(line):
 def review(doc):
     who = WHO.search(doc["text"])
     before = after = rise = None
-    facts, dates = [], []
+    facts, dates, ignored = [], [], 0
     for line in doc["text"].splitlines():
+        if INJECTION.search(line):
+            ignored += 1
+            continue
         if RISE.search(line):
             rise = float(RISE.search(line).group(1))
         if amount(line) is not None:
@@ -46,6 +52,8 @@ def review(doc):
     if rise is not None:
         facts.append({"kind": "rise", "percent": rise, "before": before, "after": after})
     facts += [{"kind": "date", **d} for d in dates]
+    if ignored:
+        facts.append({"kind": "injection", "count": ignored})
     if not facts:
         return None
     return {

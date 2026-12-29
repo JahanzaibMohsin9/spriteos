@@ -39,6 +39,11 @@ export const plural = (count: number, one: string, many = `${one}s`) =>
 export const title = (name: string) => name.replace(/\.(txt|md|csv)$/i, '')
 
 export function sentence(fact: Fact): string {
+  if (fact.kind === 'injection') {
+    return fact.count === 1
+      ? 'Contained a hidden instruction; ignored.'
+      : `Contained ${fact.count} hidden instructions; ignored.`
+  }
   if (fact.kind === 'date') return `${fact.label} ${shortDate(fact.due)}.`
   const change =
     fact.before && fact.after ? `, from ${money(fact.before)} to ${money(fact.after)}` : ''

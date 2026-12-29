@@ -1,6 +1,7 @@
 export type Fact =
   | { kind: 'rise'; percent: number; before: number | null; after: number | null }
   | { kind: 'date'; label: string; due: string }
+  | { kind: 'injection'; count: number }
 
 export interface Finding {
   document_id: string
@@ -50,6 +51,7 @@ export interface Service {
   name: string
   use: string
   state: 'connected' | 'missing' | 'unknown' | 'local'
+  optional?: boolean
 }
 
 export interface Call {

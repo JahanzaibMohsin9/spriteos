@@ -6,6 +6,7 @@ Only /health is public. Everything else needs a request signed by the control pl
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -83,17 +84,22 @@ class Runtime:
         return doc
 
     async def services(self) -> list[dict]:
-        uses = {"box": ("Box", "Keeps your documents"),
-                "pinecone": ("Pinecone", "Remembers what they say")}
+        uses = {
+            "box": ("Box", "Keeps your documents", False),
+            "pinecone": ("Pinecone", "Remembers what they say", False),
+            "deepgram": ("Deepgram", "Reads your briefing aloud and hears questions", True),
+        }
         if not settings.is_sprite:
-            return [{"id": k, "name": n, "use": u, "state": "local"} for k, (n, u) in uses.items()]
+            return [{"id": k, "name": n, "use": u, "state": "local", "optional": opt}
+                    for k, (n, u, opt) in uses.items()]
         try:
             connected = await asyncio.wait_for(self.gateway.connected(), _PATIENCE_S)
         except (ConnectorError, TimeoutError):
-            return [{"id": k, "name": n, "use": u, "state": "unknown"} for k, (n, u) in uses.items()]
-        return [{"id": k, "name": n, "use": u,
+            return [{"id": k, "name": n, "use": u, "state": "unknown", "optional": opt}
+                    for k, (n, u, opt) in uses.items()]
+        return [{"id": k, "name": n, "use": u, "optional": opt,
                  "state": "connected" if k in connected else "missing"}
-                for k, (n, u) in uses.items()]
+                for k, (n, u, opt) in uses.items()]
 
 
 runtime = Runtime()
@@ -343,3 +349,57 @@ async def rogue(_: Owner, body: Rogue = Rogue()) -> dict:
     if proc.returncode != 0:
         raise HTTPException(500, err.decode("utf-8", "replace")[-300:])
     return json.loads(out)
+
+
+class SpeakBody(BaseModel):
+    text: str = Field(min_length=2, max_length=1200)
+
+
+@app.post("/speak")
+async def speak(body: SpeakBody, _: Role) -> dict:
+    """Turn a short briefing into speech via Deepgram Aura-2 (zero keys in this Sprite)."""
+    reply = await runtime.gateway.request(
+        "deepgram", "POST", "/v1/speak?model=aura-2-thalia-en",
+        purpose="read briefing aloud",
+        headers={"Content-Type": "application/json"},
+        json={"text": body.text},
+    )
+    return {
+        "audio_base64": base64.b64encode(reply.content).decode("ascii"),
+        "content_type": reply.headers.get("content-type", "audio/mpeg").split(";")[0],
+    }
+
+
+_AUDIO_TYPES = frozenset({
+    "audio/webm", "audio/ogg", "audio/wav", "audio/mpeg", "audio/mp4", "audio/mp3", "audio/flac",
+})
+
+
+class ListenBody(BaseModel):
+    data: str = Field(min_length=16, max_length=2_400_000)
+    content_type: str = Field("audio/webm", max_length=60)
+
+
+@app.post("/listen")
+async def listen(body: ListenBody, _: Role) -> dict:
+    """Transcribe a spoken question via Deepgram Nova-3 (zero keys in this Sprite)."""
+    try:
+        raw = base64.b64decode(body.data, validate=True)
+    except ValueError as exc:
+        raise HTTPException(422, "That audio could not be decoded.") from exc
+    if not raw or len(raw) > 1_800_000:
+        raise HTTPException(413, "That recording is too long.")
+    base_type = body.content_type.split(";")[0].strip().lower()
+    ctype = base_type if base_type in _AUDIO_TYPES else "audio/webm"
+    reply = await runtime.gateway.request(
+        "deepgram", "POST", "/v1/listen?model=nova-3&smart_format=true",
+        purpose="hear a spoken question",
+        headers={"Content-Type": ctype},
+        content=raw,
+    )
+    alt = (reply.json().get("results", {}).get("channels", [{}])[0]
+           .get("alternatives", [{}])[0])
+    return {
+        "transcript": str(alt.get("transcript", "")).strip(),
+        "confidence": round(float(alt.get("confidence", 0.0)), 3),
+    }

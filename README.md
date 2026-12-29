@@ -11,7 +11,7 @@ A personal computer you're allowed to break. It runs on one [Fly.io Sprite](http
    - *Hold it to ransom* encrypts every file, throws the key away and leaves a note.
    - *Change things quietly* moves a deadline, halves a price and teaches the review to keep quiet. Nothing crashes. See if you can find it before the page shows you, line by line.
 4. Press **Rewind**. The Sprite is restored, every file is compared with the save point, and you see how long it took. Your tick is still there. If you walk away, it rewinds by itself.
-5. On **Apps**, let a bad app loose. These programs are written to misbehave: one asks Box for your documents, one reads what another app keeps, one rewrites the computer, one forgets what you type. Each really runs on the Sprite, and you see what stopped it.
+5. On **Apps**, let a bad app loose. These six programs are written to misbehave: one asks Box for your documents, one hunts for keys and phones out, one reads what another app keeps, one rewrites the computer, one forgets what you type, and one hides damage. Each really runs on the Sprite, and you see what stopped it.
 6. Still on **Apps**, open **How it was built** on House Split. Claude's first try failed there, and you can run that program again.
 7. Pick any mark on the tape to see what has changed since that save point.
 
@@ -38,6 +38,8 @@ Three of the example apps were written this way. Their code and the record of th
 
 - **Drafts a reply.** Claude writes the letter a document calls for, using only what is in it. You edit it and it is saved to Box. Nothing is ever sent. The example reply is Claude's, unedited.
 - **Reads PDFs**, in a program locked in like the apps, because a PDF from an email is somebody else's file.
+- **Ignores hidden instructions.** Prompt-injection lines embedded inside untrusted invoices or bills are flagged during review and stripped before any document is passed to Claude.
+- **Optional voice (Deepgram).** Connect Deepgram to the personal Sprite and two quiet controls appear automatically with zero keys inside the VM: **Listen** reads your deadlines and price rises aloud (Aura-2), and **Speak** searches your documents by voice (Nova-3).
 - **Looks after itself.** Once a day a Sprites automation wakes it. It makes a save point, starts the example apps over and reads every document again, then goes back to sleep.
 - **Brings back one file.** From any save point the owner can restore the whole computer or a single file.
 
