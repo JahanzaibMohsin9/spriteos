@@ -8,7 +8,7 @@ The Fly token, the key that signs requests, and the owner's sign-in live on the 
 
 ## Who can do what
 
-- **Visitors** see only what is marked as an example. They can search the examples and run the break and rewind demo. Nothing else.
+- **Visitors** see only what is marked as an example. They can search the examples, tick things off in the example apps, see what changed since a save point, and run the break and rewind demo. Nothing else. Of files that are not examples they learn only how many changed, never their names.
 - **The owner** signs in with a key. The server stores only a salted scrypt hash. The session is an HttpOnly, SameSite=Strict cookie that ends when the key changes. Sign-in allows eight tries every five minutes from one address.
 - **The runtime** answers nobody but the control plane, apart from `/health`. Each request carries an Ed25519 signature over its method, path, body, role and time, and goes stale quickly. The runtime holds only the public half.
 - Changes sent from another website are refused.
@@ -21,7 +21,10 @@ Nobody has read such a program before it runs, so it is treated as hostile.
 - **Each app runs locked in on the Sprite**, in its own network, process and mount namespaces without any privileges. It cannot reach Box, Pinecone, the internet or the Sprite's control socket. It cannot see other programs. The whole disk is read-only except the apps folder.
 - **A save point comes before each try**, and a failed try is undone by restoring the Sprite.
 - **What an app prints is checked against a strict shape** and shown as plain text.
+- **A PDF is read the same way**, by a locked-in program with limited memory, because it is somebody else's file.
 - **An app made from a private document is private.** Visitors see neither the app nor its record, nor a lesson learned from it.
+
+**Claude can be lent instead of signed in on a server.** `scripts/lend_claude.py` runs on the owner's computer, fetches questions through `flyctl` and sends back answers. It refuses any question that would switch a tool on, and runs Claude in an empty folder. The sign-in never leaves that computer. Fetching a question takes the owner's Fly account, and answering one cannot start a build.
 
 In local mode there is no such lock. An app then runs as an ordinary program with your own rights, so read its code if that worries you.
 
@@ -33,6 +36,10 @@ Anyone can press it, so:
 - a rewind always follows, even if nobody asks for it, or the control plane restarts in between;
 - there is a short wait between runs and a daily limit;
 - owner changes are refused while the computer is broken.
+
+## Copies on the control plane
+
+A save point holds the whole Sprite, but nothing can look inside one without restoring it. To show what changed, the control plane keeps the text of the home folder at each of the last 60 save points. That includes the owner's app data. It is on the same machine as the Fly token and is only ever shown to the owner. Documents are not in it.
 
 ## What this does not protect against
 

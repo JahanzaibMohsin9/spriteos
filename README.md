@@ -5,9 +5,13 @@ A personal computer you're allowed to break. It runs on one [Fly.io Sprite](http
 **Try it: <https://spriteos-control-cap6l.sprites.app>** (no sign-up)
 
 1. Look at what the example documents need from you, or search them.
-2. Press **Break it**. A save point is made, then a rogue program really runs on the Sprite. It hunts for keys, overwrites the document review with broken code, and deletes every app.
-3. Look around. The page shows the real errors.
-4. Press **Rewind**. The Sprite is restored, every file is compared with the save point, and you see how long it took. If you walk away, it rewinds by itself.
+2. Tick something off in one of the apps, so there is a change of your own to lose.
+3. Press **Break it** and choose a disaster. A save point is made, then a rogue program really runs on the Sprite and hunts for keys.
+   - *Wreck it* overwrites the document review with broken code and deletes every app.
+   - *Hold it to ransom* encrypts every file, throws the key away and leaves a note.
+   - *Change things quietly* moves a deadline, halves a price and teaches the review to keep quiet. Nothing crashes. See if you can find it before the page shows you, line by line.
+4. Press **Rewind**. The Sprite is restored, every file is compared with the save point, and you see how long it took. Your tick is still there. If you walk away, it rewinds by itself.
+5. Pick any mark on the tape to see what has changed since that save point.
 
 Built for Fly.io Hack-mas 2026.
 
@@ -22,6 +26,15 @@ The owner types something like *"Split a dinner bill. I type 'Sam pasta 18.50' a
 5. What it learned from a failure goes into Pinecone and is looked up for the next build that resembles it.
 
 Every step is recorded, failures too. **How it was built** on an app shows the record.
+
+Three of the example apps were written this way. Their code and the record of their build are in `control-plane/app/shipped/`. They were built on the author's own computer, and the page says so. A new SpriteOS doesn't take that on trust: it saves itself, runs the same checks on the Sprite, and only then keeps the app. One of them failed twice before it worked.
+
+## What else it does
+
+- **Drafts a reply.** Claude writes the letter a document calls for, using only what is in it. You edit it and it is saved to Box. Nothing is ever sent. The example reply is Claude's, unedited.
+- **Reads PDFs**, in a program locked in like the apps, because a PDF from an email is somebody else's file.
+- **Looks after itself.** Once a day a Sprites automation wakes it. It makes a save point, puts the examples in order and reads every document again, then goes back to sleep.
+- **Brings back one file.** From any save point the owner can restore the whole computer or a single file.
 
 ## What each part does
 
@@ -50,9 +63,9 @@ Then open <http://localhost:5173>. Local mode needs no accounts: documents are f
 ## Check it
 
 ```bash
-cd sprite-runtime && uv run pytest     # apps, rogue program, Box and Pinecone against strict fakes
+cd sprite-runtime && uv run pytest     # apps, disasters, PDFs, Box and Pinecone against strict fakes
 cd control-plane && uv run pytest      # sign-in, limits, save points, automatic rewind, app builder
-python scripts/judge_verify.py         # breaks and rewinds a running copy, from the outside
+python scripts/judge_verify.py         # all three disasters and rewinds, from the outside
 python scripts/judge_verify.py https://spriteos-control-cap6l.sprites.app
 ```
 
@@ -66,7 +79,13 @@ Connect Box and Pinecone to the personal Sprite in the Sprites dashboard, then r
 flyctl sprites exec -s spriteos-control --tty -- bash /home/sprite/spriteos-cp/set-owner-key
 ```
 
-To build apps, sign Claude Code in on the control Sprite. It uses your Claude plan, and no API key is involved:
+To build apps and draft replies, it needs Claude Code. That uses your Claude plan, and no API key is involved. Either lend it the one on your computer, for as long as this runs:
+
+```bash
+python scripts/lend_claude.py
+```
+
+or sign it in on the control Sprite:
 
 ```bash
 flyctl sprites exec -s spriteos-control --tty -- claude auth login
