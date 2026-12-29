@@ -1,0 +1,207 @@
+import { useState, type FormEvent } from 'react'
+import { api, type Build, type Check, type MiniApp, type State } from './api'
+import { plural, seconds } from './format'
+import { Dialog, Problem, useAction } from './ui'
+
+type Refresh = { refresh: () => Promise<void> }
+
+export const isBusy = (build?: Build) => !!build && !['done', 'failed'].includes(build.state)
+
+const NOW: Record<Build['state'], string> = {
+  planning: 'Claude is deciding how to test it',
+  writing: 'Claude is writing the program',
+  testing: 'The computer is saved. Now it runs the program for real',
+  rewinding: 'That failed, so the computer is going back',
+  done: '',
+  failed: '',
+}
+
+const PLAIN = ['Keeps your data', 'Survives odd input', 'Touches only its own files']
+const VERB = { add: 'Type', toggle: 'Tick row', remove: 'Remove row' }
+
+function CheckLine({ check }: { check: Check }) {
+  const value = check.action === 'add' ? `“${check.value}”` : Number(check.value) + 1
+  return (
+    <li>
+      {VERB[check.action]} {value}
+      {check.shows && <> and it shows “{check.shows}”</>}
+    </li>
+  )
+}
+
+/** Exactly what happened, as the control plane recorded it. */
+export function BuildLog({ build, local }: { build: Build; local: boolean }) {
+  const computer = local ? 'home folder' : 'whole computer'
+  return (
+    <div className="log">
+      <blockquote>{build.request}</blockquote>
+      <ol>
+        {build.checks.length > 0 && (
+          <li data-kind="plan">
+            <b>Decided how to test it, before writing any code</b>
+            <ul>
+              {build.checks.map((check, i) => (
+                <CheckLine key={i} check={check} />
+              ))}
+            </ul>
+          </li>
+        )}
+        {build.lessons.length > 0 && (
+          <li data-kind="memory">
+            <b>Looked up what earlier builds taught it</b>
+            <ul>
+              {build.lessons.map((lesson) => (
+                <li key={lesson}>{lesson}</li>
+              ))}
+            </ul>
+          </li>
+        )}
+        {build.tries.map((t, i) => {
+          const last = i === build.tries.length - 1
+          const running = last && isBusy(build) && !t.error
+          return (
+            <li key={i} data-kind={t.error ? 'bad' : running ? 'now' : 'good'}>
+              <b>
+                {build.tries.length > 1 && `Try ${i + 1}: `}
+                wrote {plural(t.lines, 'line')} in {Math.round(t.write_s)} s
+                {t.error ? ', and it failed' : running ? '' : ', and it passed every test'}
+              </b>
+              {t.error && <code>{t.error}</code>}
+              {t.rewind && (
+                <span>
+                  The {computer} went back in {seconds(t.rewind.total_ms)}. All{' '}
+                  {t.rewind.files} files match the save point.
+                </span>
+              )}
+              {!t.error && !running && (
+                <span>
+                  {['The plan’s checks', ...t.passed.filter((p) => PLAIN.includes(p))].join('. ')}.
+                </span>
+              )}
+            </li>
+          )
+        })}
+        {isBusy(build) && (
+          <li data-kind="now" aria-live="polite">
+            <b className="working">{NOW[build.state]}</b>
+          </li>
+        )}
+        {build.learned && (
+          <li data-kind="memory">
+            <b>Remembered for next time</b>
+            <span>{build.learned}</span>
+          </li>
+        )}
+        {build.state === 'failed' && (
+          <li data-kind="bad">
+            <b>Stopped</b>
+            <span>{build.error}</span>
+          </li>
+        )}
+      </ol>
+    </div>
+  )
+}
+
+export function BuildDialog(props: { build: Build; local: boolean; onClose: () => void }) {
+  const { build, local, onClose } = props
+  return (
+    <Dialog title={`How ${build.name ?? 'this app'} was built`} onClose={onClose}>
+      <BuildLog build={build} local={local} />
+    </Dialog>
+  )
+}
+
+const IDEAS = [
+  'Count the glasses of water I drink today, with a goal of 8',
+  'Split a dinner bill. I type “Sam pasta 18.50” and it adds a 15% tip',
+  'A packing list that groups things by bag and shows what is left',
+]
+
+/** The owner describes an app, or a change to one, in a sentence. */
+export function Composer(props: { app?: MiniApp; onDone?: () => void } & Refresh) {
+  const { app, onDone, refresh } = props
+  const [text, setText] = useState('')
+  const [shown, setShown] = useState(false)
+  const { busy, error, run } = useAction()
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    const begun = await run(async () => {
+      await api('POST', '/builds', { request: text, slug: app?.slug, public: shown })
+      await refresh()
+    })
+    if (begun) {
+      setText('')
+      onDone?.()
+    }
+  }
+  return (
+    <form className="composer" onSubmit={submit}>
+      <label className="field">
+        {app ? 'What should change?' : 'Describe an app'}
+        <textarea
+          rows={app ? 3 : 2}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={app ? 'Show the total for this week too' : 'Say what you type into it and what it should show'}
+          minLength={8}
+          maxLength={600}
+          required
+        />
+      </label>
+      {!app && !text && (
+        <p className="ideas">
+          {IDEAS.map((idea) => (
+            <button key={idea} type="button" className="link" onClick={() => setText(idea)}>
+              {idea}
+            </button>
+          ))}
+        </p>
+      )}
+      <Problem>{error}</Problem>
+      <div className="composer-end">
+        {app ? (
+          <p className="soft">
+            It is tested on your real entries. If anything fails, the computer goes back.
+          </p>
+        ) : (
+          <label>
+            <input type="checkbox" checked={shown} onChange={(e) => setShown(e.target.checked)} />
+            Show this app and how it was built to visitors
+          </label>
+        )}
+        <button className="button" disabled={busy}>
+          {busy ? 'Starting' : app ? 'Change it' : 'Build it'}
+        </button>
+      </div>
+    </form>
+  )
+}
+
+/** The build that is running, or the one that just ended. */
+export function CurrentBuild({ state }: { state: State }) {
+  const [closed, setClosed] = useState<string | null>(null)
+  const build = state.builds[0]
+  if (!build || closed === build.id) return null
+  if (!isBusy(build) && state.now - (build.finished ?? 0) > 300) return null
+  const name = build.name ?? (build.change ? 'a change' : 'a new app')
+  return (
+    <section className="current" data-state={build.state}>
+      <header>
+        <h2>
+          {isBusy(build)
+            ? `Building ${name}`
+            : build.state === 'done'
+              ? `${build.name} is ready`
+              : `${build.name ?? 'That'} did not work out`}
+        </h2>
+        {!isBusy(build) && (
+          <button className="quiet" onClick={() => setClosed(build.id)}>
+            Close
+          </button>
+        )}
+      </header>
+      <BuildLog build={build} local={state.computer?.mode === 'local'} />
+    </section>
+  )
+}

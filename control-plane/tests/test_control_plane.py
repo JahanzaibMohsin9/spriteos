@@ -174,6 +174,20 @@ async def test_it_rewinds_by_itself(make):
     assert machine.demo["phase"] == "done" and (computer.home / "rules.py").read_text() == "fine"
 
 
+async def test_the_computer_is_kept_awake_until_its_rewind(make, monkeypatch):
+    client, computer, machine = make(DEMO_REWIND_AFTER_S=2.5)
+    monkeypatch.setattr("app.machine._KNOCK_S", 0.5)
+    knocks, real = [], computer.handle
+    machine._http._transport = httpx.MockTransport(
+        lambda r: knocks.append(r) or httpx.Response(200) if r.url.path == "/health" else real(r))
+    await client.post("/api/demo/break")
+    for _ in range(80):
+        await asyncio.sleep(0.1)
+        if machine.demo["phase"] == "done":
+            break
+    assert len(knocks) >= 2 and machine.demo["phase"] == "done"
+
+
 async def test_it_stays_awake_for_the_rewind_and_catches_up_after_a_sleep(make, monkeypatch):
     client, computer, machine = make()
     held = []

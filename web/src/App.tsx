@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, type Demo, type State } from './api'
 import { Apps } from './Apps'
+import { isBusy } from './Builds'
 import { Connections } from './Connections'
 import { Deck } from './Deck'
 import { Documents } from './Documents'
@@ -38,7 +39,12 @@ function useComputer() {
   }, [])
 
   const phase = state?.demo.phase ?? 'idle'
-  const busy = !state?.computer || !!state.problem || state.computer.documents_loading || ['breaking', 'broken', 'rewinding'].includes(phase)
+  const busy =
+    !state?.computer ||
+    !!state.problem ||
+    state.computer.documents_loading ||
+    ['breaking', 'broken', 'rewinding'].includes(phase) ||
+    state.builds.some(isBusy)
   useEffect(() => {
     void refresh()
     const timer = setInterval(

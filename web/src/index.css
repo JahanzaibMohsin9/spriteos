@@ -610,7 +610,8 @@ input[type='radio'] {
 }
 .app footer {
   display: flex;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 0 20px;
   font-size: 0.9375rem;
 }
 .split {
@@ -691,6 +692,141 @@ tr[data-bad] td {
   color: var(--red);
 }
 
+/* Building an app: what was asked, then every step as it happened */
+.composer {
+  display: grid;
+  gap: 14px;
+}
+main > .composer,
+.current {
+  margin-bottom: 36px;
+  padding: 24px;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+main > .composer textarea {
+  background: var(--bg);
+  font-size: 1.125rem;
+}
+.ideas {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.composer-end {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+  flex-wrap: wrap;
+}
+.composer-end label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.composer-end p {
+  flex: 1 1 16rem;
+  font-size: 0.9375rem;
+}
+.composer-end .button {
+  margin-left: auto;
+}
+.hint {
+  margin-bottom: 28px;
+  color: var(--muted);
+}
+.current header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 40px;
+  margin-bottom: 12px;
+}
+.current h2 {
+  font-size: 1.5rem;
+  font-stretch: 108%;
+  letter-spacing: -0.015em;
+}
+.log blockquote {
+  margin: 0 0 20px;
+  color: var(--muted);
+  font-size: 1.0625rem;
+}
+.log ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.log ol > li {
+  --dot: var(--strong-rule);
+  position: relative;
+  padding: 0 0 20px 28px;
+}
+.log ol > li:last-child {
+  padding-bottom: 0;
+}
+.log ol > li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 7px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+.log ol > li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 7px;
+  top: 24px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--rule);
+}
+.log [data-kind='good'] {
+  --dot: var(--green);
+}
+.log [data-kind='bad'] {
+  --dot: var(--red);
+}
+.log [data-kind='now'],
+.log [data-kind='memory'] {
+  --dot: var(--blue);
+}
+.log b {
+  display: block;
+  font-weight: 600;
+}
+.log li li,
+.log li > span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+.log code {
+  display: block;
+  margin: 6px 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--red) 9%, var(--surface));
+  font: 0.8125rem/1.5 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .log ol > li[data-kind='now']:last-child::before {
+    animation: breathe 1.2s ease-in-out infinite alternate;
+  }
+}
+@keyframes breathe {
+  to {
+    opacity: 0.35;
+  }
+}
+
 /* Dialogs */
 dialog {
   width: min(520px, calc(100vw - 32px));
@@ -728,6 +864,9 @@ dialog pre {
   border-radius: 6px;
   background: var(--bg);
   font: 0.8125rem/1.6 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+dialog:has(.log) {
+  width: min(640px, calc(100vw - 32px));
 }
 dialog:has(pre) {
   width: min(820px, calc(100vw - 32px));

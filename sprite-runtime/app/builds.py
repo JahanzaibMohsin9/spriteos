@@ -75,15 +75,20 @@ class Trial:
             if lost := owned - _strings(kept):
                 raise ProgramError(f"your saved data lost {sorted(lost)[0]!r}")
 
-        await self.show()
+        view = await self.show()
         nothing_lost()
         self.passed.append("Opens")
         only_added = True
         for check in checks:
             what = f"{check.action} {check.value!r}"
+            no_such_row = check.action != "add" and not (
+                check.value.isdigit() and int(check.value) < len(view["rows"]))
             try:
                 view = await self.act(check.action, check.value)
             except ProgramError as exc:
+                if no_such_row and not exc.crashed:
+                    self.passed.append(f"{what} is turned down")
+                    continue
                 raise ProgramError(f"{what}: {exc}") from exc
             only_added &= check.action == "add"
             if only_added:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -17,6 +18,7 @@ from .saves import FRESH, Asleep, SaveError, Saves
 log = logging.getLogger(__name__)
 _BACK_ONLINE_S = 60
 _SAVES_TTL_S = 60
+_KNOCK_S = 8
 
 
 class RuntimeFailed(RuntimeError):
@@ -258,8 +260,15 @@ class Machine:
         async def later() -> None:
             await self.stay_awake(after_s + _BACK_ONLINE_S)
             # By the clock, in short steps: after a sleep this notices at once that it is late.
+            # The personal Sprite sleeps after 30 quiet seconds, and restoring a sleeping one has
+            # taken over a minute instead of two seconds. So it is kept awake until its rewind.
+            knocked = time.time()
             while (left := due - time.time()) > 0:
                 await asyncio.sleep(min(left, 1))
+                if time.time() - knocked > _KNOCK_S:
+                    knocked = time.time()
+                    with contextlib.suppress(Exception):  # nothing may stop the rewind
+                        await self._http.get("/health", timeout=5)
             try:
                 await self.rewind_demo()
             except Exception:

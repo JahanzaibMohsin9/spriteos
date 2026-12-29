@@ -43,7 +43,8 @@ Give the app a short name (at most 30 characters) and 3 to 5 checks. They run in
 {state}, each on what the one before left behind. A check is an action, its value, and `shows`: a \
 short piece of text that must then be somewhere in the headline, note or rows. Put only what the \
 request itself settles in `shows`, such as a total or the item's own words, and never your guess at \
-wording, punctuation or units. Use "" when nothing is certain. Test the arithmetic and the parsing \
+wording, punctuation or units. Only use input the app should accept, on rows that exist by then; \
+odd input is tested separately. Use "" when nothing is certain. Test the arithmetic and the parsing \
 the request is really about.
 """
 

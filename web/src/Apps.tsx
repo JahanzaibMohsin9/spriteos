@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type Kind, type MiniApp, type State } from './api'
+import { api, type Build, type Kind, type MiniApp, type State } from './api'
+import { BuildDialog, Composer, CurrentBuild, isBusy } from './Builds'
 import { Dialog, Example, Problem, useAction } from './ui'
 
 type Refresh = { refresh: () => Promise<void> }
@@ -21,9 +22,14 @@ function Source({ app, onClose }: { app: MiniApp; onClose: () => void }) {
   )
 }
 
-function AppCard({ app, owner, refresh }: { app: MiniApp; owner: boolean } & Refresh) {
+function AppCard(
+  props: { app: MiniApp; state: State; build?: Build } & Refresh,
+) {
+  const { app, state, build, refresh } = props
+  const owner = state.role === 'owner'
+  const local = state.computer?.mode === 'local'
   const [text, setText] = useState('')
-  const [dialog, setDialog] = useState<'source' | 'delete' | null>(null)
+  const [dialog, setDialog] = useState<'source' | 'delete' | 'build' | 'change' | null>(null)
   const { busy, error, run } = useAction()
   const act = (action: string, value: string) =>
     run(async () => {
@@ -33,6 +39,13 @@ function AppCard({ app, owner, refresh }: { app: MiniApp; owner: boolean } & Ref
   async function add(event: FormEvent) {
     event.preventDefault()
     if (await act('add', text)) setText('')
+  }
+  if (app.testing) {
+    return (
+      <article className="app">
+        <p className="soft">Claude’s new program is being tested here.</p>
+      </article>
+    )
   }
   return (
     <article className="app" data-alert={app.alert || undefined}>
@@ -103,6 +116,16 @@ function AppCard({ app, owner, refresh }: { app: MiniApp; owner: boolean } & Ref
         <button className="link" onClick={() => setDialog('source')}>
           View code
         </button>
+        {build && (
+          <button className="link" onClick={() => setDialog('build')}>
+            How it was built
+          </button>
+        )}
+        {state.can_build && (
+          <button className="link" onClick={() => setDialog('change')}>
+            Change
+          </button>
+        )}
         {owner && (
           <button className="link" onClick={() => setDialog('delete')}>
             Delete
@@ -110,6 +133,14 @@ function AppCard({ app, owner, refresh }: { app: MiniApp; owner: boolean } & Ref
         )}
       </footer>
       {dialog === 'source' && <Source app={app} onClose={() => setDialog(null)} />}
+      {dialog === 'build' && build && (
+        <BuildDialog build={build} local={local} onClose={() => setDialog(null)} />
+      )}
+      {dialog === 'change' && (
+        <Dialog title={`Change ${app.name}`} onClose={() => setDialog(null)}>
+          <Composer app={app} refresh={refresh} onDone={() => setDialog(null)} />
+        </Dialog>
+      )}
       {dialog === 'delete' && (
         <Dialog title={`Delete ${app.name}?`} onClose={() => setDialog(null)}>
           <p className="soft">A save point is made first, so you can rewind to get it back.</p>
@@ -197,8 +228,8 @@ export function Apps({ state, refresh }: { state: State } & Refresh) {
       <div className="page-head">
         <h1>Apps</h1>
         {owner && (
-          <button className="button" onClick={() => setAdding(true)}>
-            New app
+          <button className="quiet" onClick={() => setAdding(true)}>
+            Use a template
           </button>
         )}
         <p>
@@ -206,6 +237,14 @@ export function Apps({ state, refresh }: { state: State } & Refresh) {
           {!owner && ' Only the owner can change them.'}
         </p>
       </div>
+      {state.can_build && !state.builds.some(isBusy) && <Composer refresh={refresh} />}
+      {owner && !state.can_build && (
+        <p className="hint">
+          Claude can build apps here from a sentence, once it is signed in on the control Sprite.
+          The README has the command.
+        </p>
+      )}
+      <CurrentBuild state={state} />
       {apps.length === 0 ? (
         <p className="empty">
           {state.demo.phase === 'broken' ? 'The rogue program deleted them all.' : 'No apps yet.'}
@@ -213,7 +252,13 @@ export function Apps({ state, refresh }: { state: State } & Refresh) {
       ) : (
         <div className="apps">
           {apps.map((app) => (
-            <AppCard key={app.slug} app={app} owner={owner} refresh={refresh} />
+            <AppCard
+              key={app.slug}
+              app={app}
+              state={state}
+              build={state.builds.find((b) => b.slug === app.slug && b.state === 'done')}
+              refresh={refresh}
+            />
           ))}
         </div>
       )}

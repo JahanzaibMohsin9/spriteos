@@ -34,6 +34,7 @@ export interface MiniApp {
   name: string
   example: boolean
   ok: boolean
+  testing?: boolean
   error?: string
   kind?: Kind
   headline?: string
@@ -77,7 +78,7 @@ export interface Demo {
   rewinds_at?: number
   error?: string
   finished_at?: number
-  result?: { restore_ms: number; total_ms: number; files: number; verified: boolean }
+  result?: Rewind
 }
 
 export interface Computer {
@@ -100,12 +101,50 @@ export interface Save {
   at: string
 }
 
+export interface Rewind {
+  restore_ms: number
+  total_ms: number
+  files: number
+  verified: boolean
+}
+
+export interface Check {
+  action: 'add' | 'toggle' | 'remove'
+  value: string
+  shows: string
+}
+
+export interface Build {
+  id: string
+  request: string
+  slug: string | null
+  name: string | null
+  change: boolean
+  public: boolean
+  state: 'planning' | 'writing' | 'testing' | 'rewinding' | 'done' | 'failed'
+  started: number
+  finished?: number
+  checks: Check[]
+  lessons: string[]
+  tries: {
+    lines: number
+    write_s: number
+    passed: string[]
+    error: string | null
+    rewind: Rewind | null
+  }[]
+  learned: string | null
+  error: string | null
+}
+
 export interface State {
   role: 'owner' | 'visitor'
   sign_in: boolean
   demo: Demo
   now: number
   activity: { at: string; what: string; ms?: number; keys_found?: number | null }[]
+  builds: Build[]
+  can_build: boolean
   computer: Computer | null
   saves: Save[]
   problem: string | null

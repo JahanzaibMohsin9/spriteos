@@ -62,6 +62,15 @@ async def test_each_kind_of_bug_is_caught(call, old, new, says):
     assert not done["ok"] and says in done["error"], done
 
 
+async def test_turning_down_a_row_that_is_not_there_is_fine_but_crashing_is_not(call):
+    checks = [{"action": "remove", "value": "99", "shows": ""}]
+    polite = GOOD.replace('elif action == "remove":',
+                          'elif action == "remove" and int(value) >= len(items):\n    sys.exit("There is no such row.")\n'
+                          'elif action == "remove":')
+    assert "remove '99' is turned down" in (await build(call, polite, checks))["passed"]
+    assert "IndexError" in (await build(call, GOOD, checks))["error"]
+
+
 async def test_changing_an_app_is_tested_on_the_real_data_and_gives_it_back(call):
     await build(call, GOOD)
     await call("POST", "/apps/packing", {"action": "add", "value": "Passport"})
