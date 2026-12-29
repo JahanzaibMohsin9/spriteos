@@ -227,6 +227,7 @@ export function Apps({ state, refresh }: { state: State } & Refresh) {
   const apps = [...(state.computer?.apps ?? [])].sort(
     (a, b) => Number(written(b.slug)) - Number(written(a.slug)),
   )
+  const byClaude = apps.filter((a) => written(a.slug)).length
   return (
     <main>
       <div className="page-head">
@@ -242,11 +243,11 @@ export function Apps({ state, refresh }: { state: State } & Refresh) {
             ' Tick something off. Then break the computer, rewind it, and see if your tick survived.'}
           {owner && ' The examples start over each day, unless you change their code.'}
         </p>
-        {!owner && state.builds.length > 0 && (
+        {!owner && byClaude > 0 && (
           <p>
-            Claude wrote the first {state.builds.length}. Asking it for a new app uses the owner’s
-            plan, so only the owner can. Open “How it was built” to see every step, and to run a try
-            that failed again.
+            Claude wrote the first {byClaude}. Asking it for a new app uses the owner’s plan, so
+            only the owner can. Open “How it was built” to see every step
+            {state.builds.some((b) => b.replays) && ', and to run a try that failed once more'}.
           </p>
         )}
       </div>

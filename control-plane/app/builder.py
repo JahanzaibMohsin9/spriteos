@@ -191,21 +191,30 @@ class Builder:
         """
         done = Machine._read(self._shipped, {})
         for file in sorted(SHIPPED.glob("*.json")):
-            if file.stem in done or self.busy:
+            half = done.get(file.stem) if file.stem in done else None
+            if self.busy or (file.stem in done and not (half and half.get("half"))):
                 continue
             item = json.loads(file.read_text("utf-8"))
-            build, started = item["build"], time.time()
+            build, failed, started = item["build"], item["failed"], time.time()
+            if half:  # the last attempt was cut short, so its app goes before this one comes
+                try:
+                    await self._machine.change("DELETE", f"/apps/{half['slug']}", None)
+                except RuntimeFailed as exc:
+                    if exc.status != 404:
+                        raise
             result, _ = await self._machine.try_out(
                 {"name": build["name"], "code": item["code"], "checks": build["checks"],
                  "slug": None, "example": True}, lambda state, save: None)
             if result["ok"]:
+                done[file.stem] = {"slug": result["slug"], "half": True}
+                self._shipped.write_text(json.dumps(done), "utf-8")
                 for entry in item["entries"]:
                     await self._machine.change(
                         "POST", f"/apps/{result['slug']}", {"action": "add", "value": entry})
                 build |= {"slug": result["slug"], "public": True, "installed": {
                     "at": time.time(), "seconds": round(time.time() - started, 1),
                     "checks": len(build["checks"])}}
-                self._keep_failed(build["id"], item["failed"])
+                self._keep_failed(build["id"], failed)
                 self._builds = [build, *self._builds][:_KEEP]
                 self._keep()
                 files = await self._machine.ask("GET", "/files", role="owner")
@@ -222,7 +231,7 @@ class Builder:
         files = await self._machine.ask("GET", "/files", role="owner")
         for name, start in Machine._read(self._shipped, {}).items():
             file = SHIPPED / f"{name}.json"
-            if start and file.exists():
+            if start and not start.get("half") and file.exists():
                 app = f"apps/{start['slug']}"
                 same = files.get(f"{app}.py") == json.loads(file.read_text("utf-8"))["code"]
                 if same and files.get(f"{app}.json") != start["data"]:

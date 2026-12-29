@@ -33,6 +33,15 @@ def check(name, passed, detail=""):
     print(f"[{'PASS' if passed else 'FAIL'}] {name}{f': {detail}' if detail else ''}")
 
 
+def play(path, body):
+    """Like `call`, but waits when the computer was only just rewound."""
+    code, reply = call("POST", path, body)
+    if code == 429 and "Ready in" in reply["detail"]:
+        time.sleep(int(reply["detail"].split("Ready in ")[1].split()[0]))
+        code, reply = call("POST", path, body)
+    return code, reply
+
+
 def awake():
     for _ in range(30):
         _, state = call("GET", "/state")
@@ -83,6 +92,17 @@ if ticked:
     check("A visitor can tick something off", code == 200, ticked["rows"][row]["text"])
     before = call("GET", "/state")[1]["computer"]
 
+# A program Claude got wrong, run once more. It has to fail again, and leave no trace.
+wrong = next((b for b in state["builds"] if b["replays"]), None)
+if wrong:
+    code, again = play(f"/builds/{wrong['id']}/again", {"attempt": 0})
+    check(f"Claude's first try at {wrong['name']} fails again and is caught",
+          code == 200 and bool(again["error"]), again.get("error") or again.get("detail"))
+    check("The rewind after it left no trace",
+          code == 200 and again["rewind"]["verified"]
+          and call("GET", "/state")[1]["computer"]["apps"] == before["apps"],
+          f"{again['rewind']['total_ms']} ms" if code == 200 else "")
+
 SEEN = {
     "wreck": ("the review is broken and every app is gone",
               lambda now, report: now["review_error"] and not now["apps"]),
@@ -94,10 +114,7 @@ SEEN = {
                and len(now["findings"]) < len(before["findings"])),
 }
 for kind, (what, really) in SEEN.items():
-    code, demo = call("POST", "/demo/break", {"kind": kind})
-    if code == 429 and "seconds" in demo["detail"]:
-        time.sleep(21)
-        code, demo = call("POST", "/demo/break", {"kind": kind})
+    code, demo = play("/demo/break", {"kind": kind})
     print()
     if code != 200:
         check(f"Disaster: {kind}", False, f"{code} {demo.get('detail')}")
@@ -119,5 +136,10 @@ for kind, (what, really) in SEEN.items():
     code, changed = call("GET", f"/saves/{demo['save']}/changes")
     check("Nothing differs from the save point", changed == {"files": [], "hidden": 0}, code)
 
+calls = call("GET", "/state")[1]["computer"]["calls"]
+if on_sprite:
+    print()
+    check("The requests sent to Box and Pinecone are still listed after the rewinds",
+          {c["service"] for c in calls} >= {"box", "pinecone"}, f"{len(calls)} requests")
 print(f"\n{f'{failed} failed' if failed else 'Everything passed'}")
 sys.exit(bool(failed))

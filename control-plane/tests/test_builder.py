@@ -242,6 +242,26 @@ async def test_a_shipped_app_is_tested_here_before_it_appears(site, shipped):
     assert len([p for p, _ in seen if p == "/builds"]) == 1  # once is enough
 
 
+async def test_a_shipped_app_cut_short_is_not_installed_twice(site, shipped, monkeypatch):
+    shipped("good")
+    client, computer, _, _, builder = site()
+    real, down = builder._machine.change, True
+
+    async def change(method, path, *args, **more):
+        if down and path == "/apps/water" and method == "POST":
+            raise RuntimeFailed(503, "The connection dropped.")
+        return await real(method, path, *args, **more)
+    monkeypatch.setattr(builder._machine, "change", change)
+    with pytest.raises(RuntimeFailed):
+        await builder.install_shipped()
+    await builder.reset_shipped()
+    assert (await client.get("/api/state")).json()["builds"] == []
+    down = False
+    await builder.install_shipped()
+    assert ("owner", "DELETE", "/apps/water") in computer.requests
+    assert len((await client.get("/api/state")).json()["builds"]) == 1
+
+
 async def test_a_shipped_app_that_fails_here_leaves_nothing_behind(site, shipped):
     shipped("bad")
     client, computer, _, _, builder = site()
@@ -259,6 +279,9 @@ def test_every_shipped_build_is_complete():
         assert item["code"].count("\n") + 1 >= item["build"]["tries"][-1]["lines"] - 1
         assert item["build"]["state"] == "done" and item["build"]["checks"]
         assert "save" not in item["build"]
+        # Every try that failed comes with its program, so that it can be run again.
+        assert len(item["failed"]) == len(item["build"]["tries"]) - 1
+        assert all("error" in t and t["error"] for t in item["build"]["tries"][:-1])
 
 
 async def test_once_a_day_it_saves_and_reads_everything_by_itself(site):
