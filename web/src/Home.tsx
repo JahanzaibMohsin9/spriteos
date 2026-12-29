@@ -1,7 +1,8 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, isBroken, type Answer, type Finding, type State } from './api'
 import { WrittenHere } from './Builds'
 import { clockOf, dayOf, daysUntil, longDay, plural, seconds, sentence, shortDate, title } from './format'
+import { record, type Recording } from './mic'
 import { Example, Problem, useAction } from './ui'
 
 function Due({ due }: { due: string | null }) {
@@ -56,8 +57,7 @@ function Ask({ state, deepgram }: { state: State; deepgram: boolean }) {
   const [text, setText] = useState('')
   const [answer, setAnswer] = useState<Answer | null>(null)
   const [recording, setRecording] = useState(false)
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const chunksRef = useRef<Blob[]>([])
+  const mic = useRef<Recording | null>(null)
   const { busy, error, run } = useAction()
   const ask = (question: string) =>
     run(async () => {
@@ -68,36 +68,32 @@ function Ask({ state, deepgram }: { state: State; deepgram: boolean }) {
     event.preventDefault()
     void ask(text)
   }
-  async function toggleMic() {
-    if (recording && recorderRef.current) {
-      recorderRef.current.stop()
-      setRecording(false)
-      return
+  // Leaving the page turns the microphone off, and nothing is sent.
+  const left = useRef(false)
+  useEffect(() => {
+    left.current = false
+    return () => {
+      left.current = true
+      mic.current?.stop()
     }
-    await run(async () => {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const rec = new MediaRecorder(stream)
-      chunksRef.current = []
-      rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunksRef.current.push(ev.data)
-      }
-      rec.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop())
-        const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' })
-        void run(async () => {
-          const data = await blobToBase64(blob)
-          const heard = await api<{ transcript: string }>('POST', '/listen', {
-            data,
-            content_type: blob.type || 'audio/webm',
-          })
-          if (!heard.transcript) throw new Error('No speech was heard. Try again.')
-          setText(heard.transcript)
-          setAnswer(await api<Answer>('POST', '/ask', { text: heard.transcript }))
-        })
-      }
-      recorderRef.current = rec
-      rec.start()
+  }, [])
+  function speak() {
+    if (mic.current) return mic.current.stop()
+    void run(async () => {
+      mic.current = await record()
+      if (left.current) mic.current.stop()
       setRecording(true)
+      const spoken = await mic.current.done
+      mic.current = null
+      setRecording(false)
+      if (left.current) return
+      const heard = await api<{ transcript: string }>('POST', '/listen', {
+        data: await blobToBase64(spoken),
+        content_type: spoken.type,
+      })
+      if (!heard.transcript) throw new Error('No speech was heard. Try again.')
+      setText(heard.transcript)
+      setAnswer(await api<Answer>('POST', '/ask', { text: heard.transcript }))
     })
   }
   const known = (id: string) =>
@@ -121,12 +117,12 @@ function Ask({ state, deepgram }: { state: State; deepgram: boolean }) {
           required
         />
         {deepgram && (
-          <button type="button" className="quiet" disabled={busy && !recording} onClick={() => void toggleMic()}>
+          <button type="button" className="quiet" disabled={busy && !recording} onClick={speak}>
             {recording ? 'Stop' : 'Speak'}
           </button>
         )}
         <button className="button" disabled={busy}>
-          {busy ? 'Searching' : 'Search'}
+          {recording ? 'Listening' : busy ? 'Searching' : 'Search'}
         </button>
       </form>
       <Problem>{error}</Problem>
@@ -257,12 +253,12 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
     <main className="home">
       {role === 'visitor' ? (
         <div className="lead">
-          <h1>A personal computer you’re allowed to break</h1>
+          <h1>A personal agent you’re allowed to break</h1>
           <p>
-            It reads paperwork, spots deadlines and price rises, and runs small apps
-            {state.builds.length > 0 && ' written by Claude'}, all on one Fly.io Sprite. Press Break
-            it and choose a disaster, or <a href="#/apps/bad">let a bad app loose</a>. The damage is
-            real, and the whole computer comes back in seconds.
+            It runs on one Fly.io Sprite, wakes up each day to read your paperwork, spots deadlines
+            and price rises, drafts replies, and writes, tests, and fixes small apps for you. Press
+            Break it and choose a disaster, or <a href="#/apps/bad">let a bad app loose</a>. The
+            damage is real, and the whole Sprite comes back in seconds.
           </p>
           <Record state={state} />
         </div>

@@ -1,6 +1,8 @@
 # SpriteOS
 
-A personal computer you're allowed to break. It runs on one [Fly.io Sprite](https://sprites.dev), reads your paperwork and finds deadlines and price rises. Describe an app and Claude writes it, runs it here for real, and rewinds the whole computer if it fails.
+**A personal agent you're allowed to break**
+
+It runs on one [Fly.io Sprite](https://sprites.dev), wakes up each day to read your paperwork, spots deadlines and price rises, drafts replies, and writes, tests, and fixes small apps for you. Press **Break it** and choose a disaster, or let a bad app loose. The damage is real, and the whole Sprite comes back in seconds.
 
 **Try it: <https://spriteos-control-cap6l.sprites.app>** (no sign-up)
 
@@ -39,7 +41,7 @@ Three of the example apps were written this way. Their code and the record of th
 - **Drafts a reply.** Claude writes the letter a document calls for, using only what is in it. You edit it and it is saved to Box. Nothing is ever sent. The example reply is Claude's, unedited.
 - **Reads PDFs**, in a program locked in like the apps, because a PDF from an email is somebody else's file.
 - **Spots hidden instructions.** Lines in a document that try to give orders, such as "ignore previous instructions", are flagged on the page and taken out before Claude reads it. That catches the usual wording, not every trick. What protects the computer is that Claude has no tools here and there are no keys to give away.
-- **Optional voice (Deepgram).** Connect Deepgram to the personal Sprite and two buttons appear, still with no key on it: **Listen** reads the most urgent deadlines aloud, and **Speak** searches your documents by voice. Visitors share a daily amount, so they can't use up the owner's credit.
+- **Optional voice (Deepgram).** Connect Deepgram to the personal Sprite and two buttons appear, still with no key on it: **Listen** reads the most urgent deadlines aloud, and **Speak** searches your documents by voice, and stops listening when you stop talking. Visitors share a daily amount, so they can't use up the owner's credit.
 - **Looks after itself.** Once a day a Sprites automation wakes it. It makes a save point, starts the example apps over and reads every document again, then goes back to sleep.
 - **Brings back one file.** From any save point the owner can restore the whole computer or a single file.
 
