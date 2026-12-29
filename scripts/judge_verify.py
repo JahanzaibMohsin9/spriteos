@@ -25,7 +25,7 @@ def req_json(method: str, url: str, body: dict | None = None, headers: dict | No
     hdrs = {"Content-Type": "application/json", **(headers or {})}
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=40) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
         raw = err.read().decode("utf-8", errors="ignore")
@@ -61,10 +61,10 @@ def main() -> int:
             f"target={cph.get('target_sprite')}, signer_isolated={cph.get('guest_signer_isolated_outside_sprite')}",
         )
 
-        # 2. Ensure golden checkpoint v0 exists
+        # 2. Ensure baseline checkpoint exists (v0 local, or v1/v2+ on live Fly.io Sprites)
         code, cps = req_json("GET", f"{cp}/api/checkpoints")
         cp_ids = [c.get("id") for c in cps.get("checkpoints", [])]
-        record("Golden Checkpoint v0 Ready", code == 200 and "v0" in cp_ids, f"checkpoints={cp_ids}")
+        record("Golden Baseline Checkpoint Ready", code == 200 and len(cp_ids) >= 1, f"checkpoints={cp_ids}")
 
         # 3. Vault Brief (Box + Pinecone) + Custom User Doc Survival Test
         code, doc = req_json(

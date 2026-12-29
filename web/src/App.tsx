@@ -787,7 +787,9 @@ export default function App() {
                 >
                   <div className="min-w-0">
                     <p className="text-xs font-mono font-bold text-amber-300">{cp.id}</p>
-                    <p className="text-[11px] text-slate-400 truncate">{cp.comment}</p>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      {cp.comment || 'Fly.io Sprite Checkpoint'}
+                    </p>
                   </div>
                   <button
                     onClick={() => handleRewindOS(cp.id)}

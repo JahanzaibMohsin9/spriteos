@@ -2,11 +2,11 @@
 
 CRITICAL INVARIANT:
 When running inside a Fly.io Sprite (`SPRITEOS_MODE=sprite`), this client NEVER
-reads any provider API key and NEVER sends an `Authorization` header. It routes
-all outbound partner calls to `https://api.sprites.dev/v1/gateway/<provider>/...`
-(or the base URL returned by `sprite-env connectors find <provider>`), letting
-the Fly.io Sprites Gateway authenticate the Sprite cryptographically and inject
-organization credentials outside the VM boundary.
+reads any provider API key and NEVER sends an `Authorization` header. It discovers
+live org-connected connectors dynamically via `sprite-env connectors list --json`
+(refreshing every 15s so newly connected dashboard connectors activate without
+redeploying!), and routes outbound calls through each connector's exact
+`gateway_base_url` with zero credentials inside the VM.
 """
 
 from __future__ import annotations
@@ -43,39 +43,51 @@ class SpriteGatewayClient:
     """Routes Box, Pinecone, Deepgram, and WorkOS calls through Fly.io Sprites Gateway."""
 
     def __init__(self) -> None:
-        self._base_url_cache: dict[str, str] = {}
+        self._live_connections: dict[str, str] = {}
+        self._last_refresh_at: float = 0.0
         self._telemetry: deque[GatewayCallRecord] = deque(maxlen=60)
         self._counter = 0
 
+    def _refresh_live_connections(self) -> dict[str, str]:
+        """Refresh active connector gateway_base_url map from `sprite-env` (15s TTL)."""
+        now = time.monotonic()
+        if now - self._last_refresh_at < 15.0:
+            return self._live_connections
+        self._last_refresh_at = now
+        if not settings.is_sprite_mode or not shutil.which("sprite-env"):
+            return self._live_connections
+        try:
+            proc = subprocess.run(
+                ["sprite-env", "connectors", "list", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout)
+                found: dict[str, str] = {}
+                for conn in data.get("connections", []):
+                    prov = str(conn.get("provider", "")).lower()
+                    url = str(conn.get("gateway_base_url", "")).rstrip("/")
+                    if prov and url:
+                        found[prov] = url
+                self._live_connections = found
+        except Exception:
+            pass
+        return self._live_connections
+
+    def has_live_connection(self, provider_slug: str) -> bool:
+        if not settings.is_sprite_mode:
+            return False
+        conns = self._refresh_live_connections()
+        return provider_slug.lower() in conns
+
     def discover_gateway_base(self, provider_slug: str) -> str:
-        """Discover connector gateway base URL via `sprite-env` when inside a Sprite."""
-        if provider_slug in self._base_url_cache:
-            return self._base_url_cache[provider_slug]
-
-        default_url = f"{settings.sprites_gateway_base.rstrip('/')}/{provider_slug}"
-        if settings.is_sprite_mode and shutil.which("sprite-env"):
-            try:
-                proc = subprocess.run(
-                    ["sprite-env", "connectors", "find", provider_slug],
-                    capture_output=True,
-                    text=True,
-                    timeout=3,
-                    check=False,
-                )
-                if proc.returncode == 0 and proc.stdout.strip():
-                    parsed = json.loads(proc.stdout)
-                    discovered = (
-                        parsed.get("connector", {}).get("gateway_base_url")
-                        or parsed.get("gateway_base_url")
-                    )
-                    if discovered:
-                        self._base_url_cache[provider_slug] = discovered.rstrip("/")
-                        return self._base_url_cache[provider_slug]
-            except Exception:
-                pass
-
-        self._base_url_cache[provider_slug] = default_url
-        return default_url
+        conns = self._refresh_live_connections()
+        if provider_slug.lower() in conns:
+            return conns[provider_slug.lower()]
+        return f"{settings.sprites_gateway_base.rstrip('/')}/{provider_slug}"
 
     def record_call(
         self,
@@ -85,10 +97,17 @@ class SpriteGatewayClient:
         status_code: int,
         latency_ms: int,
         note: str = "",
+        live_gateway: bool = False,
     ) -> GatewayCallRecord:
         self._counter += 1
         base = self.discover_gateway_base(provider)
         full_url = f"{base}/{path.lstrip('/')}"
+        if live_gateway:
+            inj = "fly-sprites-gateway (live zero-secret VM)"
+        elif settings.is_sprite_mode:
+            inj = "sprite-vault-ready (connect provider in Fly dashboard)"
+        else:
+            inj = "local-dev-gateway-mirror (zero-secret VM)"
         rec = GatewayCallRecord(
             id=f"gw_{self._counter:04d}",
             timestamp=datetime.now(timezone.utc).isoformat(),
@@ -96,11 +115,7 @@ class SpriteGatewayClient:
             method=method.upper(),
             url=full_url,
             auth_header_sent=None,  # ALWAYS None inside Sprite!
-            credential_injection=(
-                "fly-sprites-gateway (zero-secret VM)"
-                if settings.is_sprite_mode
-                else "local-dev-gateway-mirror (zero-secret VM)"
-            ),
+            credential_injection=inj,
             status_code=status_code,
             latency_ms=latency_ms,
             note=note,
@@ -125,7 +140,7 @@ class SpriteGatewayClient:
         base = self.discover_gateway_base(provider)
         url = f"{base}/{path.lstrip('/')}"
 
-        # Enforce zero-secret invariant: strip any Authorization header if caller accidentally passed one
+        # Enforce zero-secret invariant: strip any Authorization header
         safe_headers = {
             k: v
             for k, v in (headers or {}).items()
@@ -143,13 +158,16 @@ class SpriteGatewayClient:
                 params=params,
             )
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        self.record_call(provider, method, path, resp.status_code, elapsed_ms, note=note)
+        self.record_call(
+            provider, method, path, resp.status_code, elapsed_ms, note=note, live_gateway=True
+        )
         return resp
 
     def get_telemetry(self, limit: int = 25) -> list[dict[str, Any]]:
         return [asdict(r) for r in list(self._telemetry)[:limit]]
 
     def list_connectors_status(self) -> list[dict[str, Any]]:
+        conns = self._refresh_live_connections()
         slugs = [
             ("box", settings.box_connector_slug, "Durable personal document vault (survives VM rollback)"),
             ("pinecone", settings.pinecone_connector_slug, "Shared cross-app personal semantic memory"),
@@ -163,7 +181,12 @@ class SpriteGatewayClient:
                 "gateway_url": self.discover_gateway_base(slug),
                 "auth_header_inside_sprite": None,
                 "role": role,
-                "mode": "fly-sprites-gateway" if settings.is_sprite_mode else "local-mirror",
+                "connected_live": slug.lower() in conns,
+                "mode": (
+                    "fly-sprites-gateway (live)"
+                    if slug.lower() in conns
+                    else ("sprite-ready (connect in Fly dashboard)" if settings.is_sprite_mode else "local-mirror")
+                ),
             }
             for partner, slug, role in slugs
         ]

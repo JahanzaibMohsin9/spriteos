@@ -1,7 +1,9 @@
 # SpriteOS
 
-**Your self-growing personal micro-app operating system living on a single persistent Fly.io Sprite — zero secrets inside the VM, ~300ms whole-OS rewind, and zero data loss.**
+**Your self-growing personal micro-app operating system living on a single persistent Fly.io Sprite — zero secrets inside the VM, real Fly.io whole-OS checkpoint rewind, and zero data loss.**
 
+> **Live Zero-Setup Demo (Dual-Sprite Production):** [https://spriteos-control-cap6l.sprites.app](https://spriteos-control-cap6l.sprites.app)  
+> **Live Personal OS Sprite Runtime (`0` Secrets in Env):** [https://spriteos-personal-cap6l.sprites.app/health](https://spriteos-personal-cap6l.sprites.app/health)  
 > Built for **Fly.io Hack-mas 2026** on **Fly.io Sprites** with **Zero-Secret Sprites Connectors** for **Box**, **Pinecone**, **Deepgram**, and **WorkOS**.
 
 ---

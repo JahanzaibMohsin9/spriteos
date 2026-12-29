@@ -29,6 +29,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 SPRITEOS_MODE = os.getenv("SPRITEOS_MODE", "local").lower()
@@ -210,6 +211,14 @@ async def lifespan(_app: FastAPI):
             raise RuntimeError(
                 "SPRITE_RUNTIME_URL must point to your live Fly.io Sprite HTTPS URL when SPRITEOS_MODE=sprite"
             )
+        # Capture baseline manifest on startup while Sprite is clean so diffs work immediately
+        try:
+            baseline_id = await _resolve_sprite_checkpoint_id("baseline")
+            live_manifest = await _fetch_remote_manifest()
+            if live_manifest:
+                _save_manifest(baseline_id, live_manifest)
+        except Exception:
+            pass
     else:
         _ensure_golden_local_checkpoint()
     yield
@@ -243,6 +252,48 @@ async def health() -> dict[str, Any]:
         "control_token_isolated_outside_sprite": True,
         "guest_signer_isolated_outside_sprite": True,
     }
+
+
+# ---------------------------------------------------------------------------
+# Out-of-Band Durable External Vault (physically OUTSIDE the Personal Sprite VM!)
+# Persisted on disk on the Control Plane Sprite so it survives BOTH:
+#   1) Whole-VM Checkpoint Restores on spriteos-personal
+#   2) Sleep-to-zero cycles across the entire judging week!
+# ---------------------------------------------------------------------------
+_EXTERNAL_VAULT_FILE = LOCAL_CHECKPOINTS_DIR / "external_vault.json"
+
+
+def _load_external_vault() -> dict[str, Any]:
+    if not _EXTERNAL_VAULT_FILE.exists():
+        return {}
+    try:
+        return json.loads(_EXTERNAL_VAULT_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_external_vault(store: dict[str, Any]) -> None:
+    _EXTERNAL_VAULT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _EXTERNAL_VAULT_FILE.write_text(json.dumps(store, indent=2), encoding="utf-8")
+
+
+@app.get("/api/external-vault/{bucket}")
+async def get_external_vault(bucket: str) -> dict[str, Any]:
+    if bucket not in ("box", "pinecone", "workos"):
+        raise HTTPException(status_code=400, detail="Unknown vault bucket")
+    store = _load_external_vault()
+    return {"bucket": bucket, "exists": bucket in store, "data": store.get(bucket)}
+
+
+@app.put("/api/external-vault/{bucket}")
+async def put_external_vault(bucket: str, request: Request) -> dict[str, Any]:
+    if bucket not in ("box", "pinecone", "workos"):
+        raise HTTPException(status_code=400, detail="Unknown vault bucket")
+    body = await request.json()
+    store = _load_external_vault()
+    store[bucket] = body.get("data")
+    _save_external_vault(store)
+    return {"bucket": bucket, "saved": True}
 
 
 # ---------------------------------------------------------------------------
@@ -358,8 +409,14 @@ async def create_checkpoint(req: CreateCheckpointRequest, request: Request) -> d
     _enforce_rate_limit(request)
     if SPRITEOS_MODE == "sprite":
         t0 = time.perf_counter()
-        url = f"{SPRITES_API_BASE}/v1/sprites/{SPRITE_NAME}/checkpoints"
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        # Wake sprite before checkpointing so Fly never rejects with "Sprite not running"
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as wake_client:
+                await wake_client.get(f"{SPRITE_RUNTIME_URL}/health")
+        except Exception:
+            pass
+        url = f"{SPRITES_API_BASE}/v1/sprites/{SPRITE_NAME}/checkpoint"
+        async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(
                 url,
                 headers=_sprites_headers(),
@@ -368,7 +425,16 @@ async def create_checkpoint(req: CreateCheckpointRequest, request: Request) -> d
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         if resp.status_code >= 400:
             raise HTTPException(status_code=resp.status_code, detail=resp.text)
-        cp_data = resp.json()
+        # Fly Sprites checkpoint API may stream NDJSON lines — parse last JSON object cleanly
+        cp_data: dict[str, Any] = {}
+        for line in reversed(resp.text.strip().splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    cp_data = json.loads(line)
+                    break
+                except Exception:
+                    continue
         cp_id = str(cp_data.get("id") or cp_data.get("version") or "latest")
         live_manifest = await _fetch_remote_manifest()
         if live_manifest:
@@ -377,7 +443,7 @@ async def create_checkpoint(req: CreateCheckpointRequest, request: Request) -> d
             "mode": "sprite",
             "sprite_name": SPRITE_NAME,
             "duration_ms": elapsed_ms,
-            "checkpoint": cp_data,
+            "checkpoint": cp_data or {"id": cp_id, "comment": req.comment},
         }
 
     _ensure_golden_local_checkpoint()
@@ -400,13 +466,19 @@ async def restore_checkpoint(req: RestoreCheckpointRequest, request: Request) ->
     target_id = await _resolve_sprite_checkpoint_id(req.checkpoint_id)
 
     if SPRITEOS_MODE == "sprite":
+        # Wake sprite first if idle so Fly never returns "Sprite not running"
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as wake_client:
+                await wake_client.get(f"{SPRITE_RUNTIME_URL}/health")
+        except Exception:
+            pass
         t_restore = time.perf_counter()
         url = f"{SPRITES_API_BASE}/v1/sprites/{SPRITE_NAME}/restore"
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=35.0) as client:
             resp = await client.post(
                 url,
                 headers=_sprites_headers(),
-                json={"checkpoint_id": target_id},
+                json={"id": target_id},
             )
         restore_ms = int((time.perf_counter() - t_restore) * 1000)
         if resp.status_code >= 400:
@@ -471,3 +543,9 @@ async def restore_checkpoint(req: RestoreCheckpointRequest, request: Request) ->
         "external_state_preserved": True,
         "runtime_health": runtime_health,
     }
+
+
+# Serve bundled SpriteOS Desktop HUD at `/` when static/ is present (outside Sprite VM!)
+_STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+if _STATIC_DIR.exists() and (_STATIC_DIR / "index.html").exists():
+    app.mount("/", StaticFiles(directory=str(_STATIC_DIR), html=True), name="spriteos-hud")

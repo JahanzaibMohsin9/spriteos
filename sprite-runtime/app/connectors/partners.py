@@ -133,7 +133,34 @@ SEED_PINECONE_RECORDS: list[dict[str, Any]] = [
 ]
 
 
+def _bucket_for_path(path: Path) -> str | None:
+    if path == BOX_STORE_FILE:
+        return "box"
+    if path == PINECONE_STORE_FILE:
+        return "pinecone"
+    if path == WORKOS_STORE_FILE:
+        return "workos"
+    return None
+
+
 def _read_json(path: Path, default: Any) -> Any:
+    if settings.is_sprite_mode:
+        bucket = _bucket_for_path(path)
+        if bucket:
+            try:
+                r = httpx.get(f"{settings.control_plane_url}/api/external-vault/{bucket}", timeout=4.0)
+                if r.status_code == 200:
+                    payload = r.json()
+                    if payload.get("exists") and payload.get("data") is not None:
+                        return payload["data"]
+                    httpx.put(
+                        f"{settings.control_plane_url}/api/external-vault/{bucket}",
+                        json={"data": default},
+                        timeout=4.0,
+                    )
+                    return default
+            except Exception:
+                pass
     if not path.exists():
         path.write_text(json.dumps(default, indent=2), encoding="utf-8")
         return default
@@ -141,6 +168,18 @@ def _read_json(path: Path, default: Any) -> Any:
 
 
 def _write_json(path: Path, data: Any) -> None:
+    if settings.is_sprite_mode:
+        bucket = _bucket_for_path(path)
+        if bucket:
+            try:
+                httpx.put(
+                    f"{settings.control_plane_url}/api/external-vault/{bucket}",
+                    json={"data": data},
+                    timeout=4.0,
+                )
+                return
+            except Exception:
+                pass
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
@@ -170,7 +209,7 @@ def compute_external_state_checksum() -> str:
 class BoxAdapter:
     async def list_files(self) -> list[dict[str, Any]]:
         t0 = time.perf_counter()
-        if settings.is_sprite_mode:
+        if gateway_client.has_live_connection(settings.box_connector_slug):
             try:
                 resp = await gateway_client.request(
                     settings.box_connector_slug,
@@ -246,7 +285,7 @@ class BoxAdapter:
             "content": content,
         }
 
-        if settings.is_sprite_mode:
+        if gateway_client.has_live_connection(settings.box_upload_connector_slug):
             boundary = "----SpriteOSBoxBoundary7f3a"
             attrs = json.dumps({"name": safe_name, "parent": {"id": settings.box_root_folder_id}})
             multipart_body = (
@@ -334,7 +373,7 @@ class PineconeAdapter:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
 
-        if settings.is_sprite_mode:
+        if gateway_client.has_live_connection(settings.pinecone_connector_slug):
             ndjson = json.dumps(
                 {"_id": record_id, "text": text, "source_app": source_app, **(metadata or {})}
             )
@@ -381,7 +420,7 @@ class PineconeAdapter:
 
     async def query(self, query_text: str, top_k: int = 5) -> list[dict[str, Any]]:
         t0 = time.perf_counter()
-        if settings.is_sprite_mode:
+        if gateway_client.has_live_connection(settings.pinecone_connector_slug):
             try:
                 resp = await gateway_client.request(
                     settings.pinecone_connector_slug,
@@ -443,7 +482,7 @@ class DeepgramAdapter:
         self, audio_bytes: bytes, content_type: str = "audio/wav", fallback_transcript: str | None = None
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
-        if settings.is_sprite_mode:
+        if gateway_client.has_live_connection(settings.deepgram_connector_slug):
             try:
                 resp = await gateway_client.request(
                     settings.deepgram_connector_slug,
@@ -504,7 +543,7 @@ class DeepgramAdapter:
 
     async def synthesize_speech(self, text: str) -> bytes | None:
         t0 = time.perf_counter()
-        if settings.is_sprite_mode:
+        if gateway_client.has_live_connection(settings.deepgram_connector_slug):
             try:
                 resp = await gateway_client.request(
                     settings.deepgram_connector_slug,
@@ -555,7 +594,7 @@ class WorkOSAdapter:
             "occurred_at": occurred_at,
         }
 
-        if settings.is_sprite_mode:
+        if gateway_client.has_live_connection(settings.workos_connector_slug):
             try:
                 # Official WorkOS Audit Logs API v1 payload schema
                 await gateway_client.request(
