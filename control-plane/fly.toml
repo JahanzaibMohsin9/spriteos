@@ -10,7 +10,6 @@ primary_region = "sjc"
   SPRITES_API_VERSION = "2026-12-01"
   SPRITE_NAME = "spriteos-personal"
   SPRITE_RUNTIME_URL = "https://spriteos-personal-cap6l.sprites.app"
-  BASELINE_CHECKPOINT_ID = "v3"
 
 [http_service]
   internal_port = 8090

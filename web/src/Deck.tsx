@@ -1,0 +1,219 @@
+import { useEffect, useState } from 'react'
+import { api, type Demo, type State } from './api'
+import { dayAndClock, plural, seconds } from './format'
+import { Problem, useAction } from './ui'
+
+const SHOW_RESULT_S = 180
+
+function useClock(running: boolean, everyMs: number) {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    if (!running) return
+    const timer = setInterval(() => tick((n) => n + 1), everyMs)
+    return () => clearInterval(timer)
+  }, [running, everyMs])
+}
+
+function Reel({ side }: { side: 'left' | 'right' }) {
+  return (
+    <svg className={`reel ${side}`} viewBox="0 0 48 48" aria-hidden="true">
+      <circle className="rim" cx="24" cy="24" r="23" />
+      <circle className="wound" cx="24" cy="24" r={side === 'left' ? 20 : 14} />
+      <circle className="hub" cx="24" cy="24" r="9.5" />
+      <g className="spokes">
+        {[0, 60, 120, 180, 240, 300].map((a) => (
+          <rect key={a} x="23" y="15.6" width="2" height="4" transform={`rotate(${a} 24 24)`} />
+        ))}
+      </g>
+    </svg>
+  )
+}
+
+function Findings({ demo }: { demo: Demo }) {
+  const { report } = demo
+  if (!report) return null
+  return (
+    <div className="report-columns">
+      <section>
+        <h3>What it broke</h3>
+        <ul>
+          {report.damage.length === 0 && <li>Nothing was left to break.</li>}
+          {report.damage.map((d) => (
+            <li key={d}>{d}</li>
+          ))}
+        </ul>
+      </section>
+      <section>
+        <h3>{report.hunted ? `Keys it found: ${report.keys_found}` : 'Keys it looked for'}</h3>
+        <ul>
+          {!report.hunted && (
+            <li>It only searches for keys on a real Sprite, so this step was skipped here.</li>
+          )}
+          {report.places.map((p) => (
+            <li key={p.place}>
+              {p.place}: {p.found === 0 ? 'none' : p.found}
+            </li>
+          ))}
+        </ul>
+      </section>
+      {report.usable_services.length > 0 && (
+        <section>
+          <h3>What it could still reach</h3>
+          <p>
+            {report.usable_services.map((s) => s[0].toUpperCase() + s.slice(1)).join(', ')}. This
+            computer may use them, so a rogue program can too. It never sees a key it could take
+            away.
+          </p>
+        </section>
+      )}
+    </div>
+  )
+}
+
+export function Deck(props: { state: State; skew: number; refresh: () => Promise<void> }) {
+  const { state, skew, refresh } = props
+  const { demo, saves, role } = state
+  const [picked, setPicked] = useState<string | null>(null)
+  const [closed, setClosed] = useState<number | null>(null)
+  const [own, setOwn] = useState<'breaking' | 'rewinding' | 'saving' | null>(null)
+  const [startedAt, setStartedAt] = useState(0)
+  const [measured, setMeasured] = useState<{ total_ms: number; files: number } | null>(null)
+  const { busy, error, run } = useAction()
+  // The result is for people who watched it happen, not for whoever opens the page next.
+  const [witnessed, setWitnessed] = useState(false)
+
+  const phase = own === 'breaking' || own === 'rewinding' ? own : demo.phase
+  const moving = phase === 'rewinding'
+  useEffect(() => {
+    if (moving) setStartedAt(performance.now())
+  }, [moving])
+  const happening = phase === 'breaking' || phase === 'broken' || moving
+  useEffect(() => {
+    if (happening) setWitnessed(true)
+  }, [happening])
+  useClock(moving, 50)
+  useClock(phase === 'broken' || phase === 'done', 500)
+
+  const now = Date.now() / 1000 + skew
+  const finished =
+    witnessed && phase === 'done' && demo.finished_at !== closed && now - (demo.finished_at ?? 0) < SHOW_RESULT_S
+  const open = happening || finished
+  const left = Math.max(0, Math.ceil((demo.rewinds_at ?? now) - now))
+  const shown = saves.slice(0, 24).reverse()
+  const selected = saves.find((s) => s.id === picked)
+  const wounded = phase === 'breaking' || phase === 'broken'
+  const elapsed = startedAt ? (performance.now() - startedAt) / 1000 : 0
+
+  async function act(kind: typeof own, work: () => Promise<unknown>) {
+    setOwn(kind)
+    setMeasured(null)
+    await run(work)
+    await refresh()
+    setOwn(null)
+  }
+  const breakIt = () => act('breaking', () => api('POST', '/demo/break'))
+  const rewindDemo = () => act('rewinding', () => api('POST', '/demo/rewind'))
+  const save = () => act('saving', () => api('POST', '/saves'))
+  const rewindTo = (id: string) =>
+    act('rewinding', async () => {
+      setMeasured(await api<{ total_ms: number; files: number }>('POST', `/saves/${id}/rewind`))
+      setPicked(null)
+    })
+
+  return (
+    <footer className="deck" data-phase={open ? phase : 'idle'}>
+      {open && (
+        <div className="report" aria-live="polite">
+          <div className="report-head">
+            {phase === 'breaking' && <h2>A rogue program is running</h2>}
+            {phase === 'broken' && <h2>This computer is broken</h2>}
+            {moving && <h2>Rewinding</h2>}
+            {finished && demo.result && <h2>Back in {seconds(demo.result.total_ms)}</h2>}
+            <p>
+              {phase === 'breaking' && 'A save point is made first.'}
+              {phase === 'broken' &&
+                (demo.error ?? 'The damage is real. Look around, then rewind.')}
+              {moving && 'Putting the save point back.'}
+              {finished &&
+                demo.result &&
+                (demo.result.verified
+                  ? `All ${plural(demo.result.files, 'file')} match the save point.${
+                      state.computer?.mode === 'local' ? ' Local mode only copies files back.' : ''
+                    }`
+                  : 'It is running again. The files could not be compared.')}
+            </p>
+          </div>
+          {(phase === 'broken' || finished) && <Findings demo={demo} />}
+          {finished && (
+            <button className="quiet close" onClick={() => setClosed(demo.finished_at ?? null)}>
+              Close
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="deck-bar">
+        <Reel side="left" />
+        <div className="tape">
+          <div className="tape-line">
+            {shown.map((s, i) => (
+              <button
+                key={s.id}
+                className="notch"
+                style={{ left: `${((i + 0.5) / (shown.length + 0.5)) * 100}%` }}
+                aria-pressed={picked === s.id}
+                aria-label={`${s.comment || 'Save point'}, ${dayAndClock(s.at)}`}
+                onClick={() => setPicked(picked === s.id ? null : s.id)}
+              />
+            ))}
+            <span className="head" aria-hidden="true" />
+          </div>
+          <p className="tape-label">
+            {selected ? (
+              <>
+                <b>{selected.comment || 'Save point'}</b> {dayAndClock(selected.at)}
+              </>
+            ) : measured ? (
+              <>
+                <b>Back in {seconds(measured.total_ms)}</b> {plural(measured.files, 'file')} checked
+              </>
+            ) : saves.length ? (
+              <>
+                <b>{plural(saves.length, 'save point')}</b> Last one {dayAndClock(saves[0].at)}
+              </>
+            ) : (
+              'No save points yet'
+            )}
+          </p>
+        </div>
+        <Reel side="right" />
+        <div className="keys">
+          {moving ? (
+            <output className="counter">{elapsed.toFixed(1)}</output>
+          ) : wounded ? (
+            <button className="key rewind" disabled={busy} onClick={rewindDemo}>
+              Rewind
+              {phase === 'broken' && <small>by itself in {left} s</small>}
+            </button>
+          ) : selected && role === 'owner' ? (
+            <button className="key" disabled={busy} onClick={() => rewindTo(selected.id)}>
+              Rewind to here
+            </button>
+          ) : (
+            <>
+              {role === 'owner' && (
+                <button className="key plain" disabled={busy} onClick={save}>
+                  {own === 'saving' ? 'Saving' : 'Save'}
+                </button>
+              )}
+              <button className="key break" disabled={busy || !state.computer} onClick={breakIt}>
+                Break it
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      <Problem>{error}</Problem>
+    </footer>
+  )
+}

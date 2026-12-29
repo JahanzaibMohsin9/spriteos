@@ -1,101 +1,247 @@
-"""Automated pytest suite for SpriteOS Out-of-Band Control Plane (isolated tmp dirs)."""
+import asyncio
+import base64
+import hashlib
+import json
 
-from __future__ import annotations
+import httpx
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from pathlib import Path
-from fastapi.testclient import TestClient
-
-import app.main as cp_main
-
-
-def test_control_plane_health_and_isolation(tmp_path: Path, monkeypatch) -> None:
-    mutable = tmp_path / "microapps"
-    mutable.mkdir()
-    (mutable / "vault_brief_health.py").write_text("MODULE_HEALTHY = True\n", encoding="utf-8")
-    cps = tmp_path / "checkpoints"
-    cps.mkdir()
-
-    monkeypatch.setattr(cp_main, "MUTABLE_APP_DIR", mutable)
-    monkeypatch.setattr(cp_main, "LOCAL_CHECKPOINTS_DIR", cps)
-    monkeypatch.setattr(cp_main, "LOCAL_INDEX_FILE", cps / "index.json")
-
-    client = TestClient(cp_main.app)
-    res = client.get("/health")
-    assert res.status_code == 200
-    body = res.json()
-    assert body["status"] == "ok"
-    assert body["control_token_isolated_outside_sprite"] is True
-    assert body["sprites_api_version"] == "2026-12-01"
+from app.auth import Sessions, Signer
+from app.config import Settings
+from app.web import create_app
+from app.saves import SaveError, SpriteSaves
 
 
-def test_checkpoint_list_create_and_restore_cycle(tmp_path: Path, monkeypatch) -> None:
-    mutable = tmp_path / "microapps"
-    mutable.mkdir()
-    health_file = mutable / "vault_brief_health.py"
-    health_file.write_text("MODULE_HEALTHY = True\n", encoding="utf-8")
-    cps = tmp_path / "checkpoints"
-    cps.mkdir()
+class Computer:
+    """A runtime whose home folder is real, so local save points really restore it."""
 
-    monkeypatch.setattr(cp_main, "MUTABLE_APP_DIR", mutable)
-    monkeypatch.setattr(cp_main, "LOCAL_CHECKPOINTS_DIR", cps)
-    monkeypatch.setattr(cp_main, "LOCAL_INDEX_FILE", cps / "index.json")
-    # Point runtime health poll at unreachable fast port or skip slow loop by checking restore mechanics
-    client = TestClient(cp_main.app)
+    def __init__(self, home):
+        self.home, self.requests, self.break_apps = home, [], False
+        (home / "apps").mkdir(parents=True)
+        (home / "rules.py").write_text("fine")
 
-    lst = client.get("/api/checkpoints")
-    assert lst.status_code == 200
-    assert any(c["id"] == "v0" for c in lst.json()["checkpoints"])
-
-    # Corrupt file after v0 checkpoint & add a generated file
-    health_file.write_text("MODULE_HEALTHY = False\n", encoding="utf-8")
-    (mutable / "extra_app.py").write_text("X = 1\n", encoding="utf-8")
-
-    diff_dirty = client.get("/api/checkpoints/diff?base=v0")
-    assert diff_dirty.status_code == 200
-    d = diff_dirty.json()
-    assert d["is_clean"] is False
-    assert "extra_app.py" in d["added"]
-    assert "vault_brief_health.py" in d["modified"]
-
-    created = client.post("/api/checkpoints", json={"comment": "corrupted state v1"})
-    assert created.status_code == 200
-
-    # Restore v0 and prove file snapped back to MODULE_HEALTHY = True and diff is clean!
-    restored = client.post("/api/restore", json={"checkpoint_id": "v0"})
-    assert restored.status_code == 200
-    assert restored.json()["status"] == "restored"
-    assert "MODULE_HEALTHY = True" in health_file.read_text(encoding="utf-8")
-
-    diff_clean = client.get("/api/checkpoints/diff?base=v0")
-    assert diff_clean.status_code == 200
-    assert diff_clean.json()["is_clean"] is True
+    def handle(self, request):
+        claims, signature = request.headers["x-spriteos-auth"].split(".")
+        raw = base64.b64decode(claims)
+        self.key.verify(base64.b64decode(signature), raw)
+        said = json.loads(raw)
+        assert said["body"] == hashlib.sha256(request.content).hexdigest()
+        assert (said["method"], said["path"]) == (request.method, request.url.path)
+        self.requests.append((said["role"], request.method, request.url.path))
+        if request.url.path == "/manifest":
+            return httpx.Response(200, json={
+                p.relative_to(self.home).as_posix(): p.read_text()
+                for p in self.home.rglob("*") if p.is_file()})
+        if request.url.path == "/rogue":
+            (self.home / "rules.py").write_text("broken")
+            return httpx.Response(200, json={"keys_found": 0, "damage": ["rules"]})
+        if request.url.path == "/apps":
+            (self.home / "apps" / "new.py").write_text("app")
+            return httpx.Response(200, json={"ok": not self.break_apps, "error": "boom"})
+        return httpx.Response(200, json={"ok": True})
 
 
-def test_out_of_band_workos_guest_token_authority() -> None:
-    client = TestClient(cp_main.app)
-    mint = client.post(
-        "/api/workos/guest-token",
-        json={"app_slug": "vault-brief", "guest_label": "Judge"},
+@pytest.fixture
+def make(tmp_path):
+    def build(**env):
+        settings = Settings(_env_file=None, **({
+            "CONTROL_DATA": tmp_path / "data", "SPRITEOS_HOME": tmp_path / "home",
+            "CONTROL_STATIC": tmp_path / "none", "OWNER_KEY": "correct horse", "DEMO_GAP_S": 0,
+        } | env))
+        computer = Computer(tmp_path / "home") if not (tmp_path / "home").exists() else None
+        computer = computer or build.computer
+        build.computer = computer
+        computer.key = Ed25519PublicKey.from_public_bytes(
+            base64.b64decode(Signer(settings.data).public))
+        app = create_app(settings, httpx.MockTransport(computer.handle))
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://os.test")
+        return client, computer, app.state.machine
+    return build
+
+
+async def signed_in(client):
+    assert (await client.post("/api/session", json={"key": "correct horse"})).status_code == 200
+
+
+CHANGES = [("POST", "/api/documents", {"name": "a", "text": "b"}), ("POST", "/api/examples", None),
+           ("POST", "/api/apps", {"name": "a", "kind": "habits"}), ("DELETE", "/api/apps/a", None),
+           ("POST", "/api/apps/a", {"action": "add", "value": "b"}), ("POST", "/api/saves", None),
+           ("POST", "/api/saves/save-1/rewind", None)]
+
+
+async def test_visitors_cannot_change_anything(make):
+    client, computer, _ = make()
+    for method, path, body in CHANGES:
+        assert (await client.request(method, path, json=body)).status_code == 401, path
+    assert (await client.post("/api/session", json={"key": "wrong"})).status_code == 401
+    client.cookies.set("spriteos_owner", "9999999999.forged")
+    assert (await client.post("/api/examples")).status_code == 401
+    assert computer.requests == []
+
+
+async def test_the_old_open_doors_are_gone(make):
+    client, _, _ = make()
+    assert (await client.put("/api/external-vault/box", json={"data": []})).status_code == 404
+    assert (await client.post("/api/restore", json={"checkpoint_id": "v1"})).status_code == 404
+    assert (await client.post("/api/checkpoints", json={})).status_code == 404
+
+
+async def test_the_owner_can_and_can_sign_out(make):
+    client, computer, _ = make()
+    await signed_in(client)
+    assert (await client.get("/api/state")).json()["role"] == "owner"
+    assert (await client.post("/api/documents", json={"name": "a", "text": "b"})).status_code == 200
+    assert computer.requests[-1] == ("owner", "POST", "/documents")
+    await client.delete("/api/session")
+    assert (await client.get("/api/state")).json()["role"] == "visitor"
+
+
+async def test_guessing_the_key_is_slowed_down(make):
+    client, _, _ = make()
+    codes = [(await client.post("/api/session", json={"key": str(i)})).status_code for i in range(9)]
+    assert codes == [401] * 8 + [429]
+
+
+async def test_without_an_owner_key_a_deployed_site_is_view_only(make):
+    client, _, _ = make(OWNER_KEY="", SPRITEOS_MODE="sprite", SPRITES_CONTROL_TOKEN="t")
+    assert (await client.post("/api/session", json={"key": ""})).status_code == 409
+    assert (await client.post("/api/examples")).status_code == 401
+    client, _, _ = make(OWNER_KEY="")
+    assert (await client.post("/api/examples")).status_code == 200  # your own machine
+
+
+async def test_changing_the_key_signs_everyone_out(tmp_path):
+    cookie = Sessions(tmp_path, "old").open("old")
+    assert Sessions(tmp_path, "old").valid(cookie) and not Sessions(tmp_path, "new").valid(cookie)
+
+
+async def test_a_key_set_on_the_server_is_hashed_and_works_at_once(make, tmp_path):
+    client, _, _ = make(OWNER_KEY="", SPRITEOS_MODE="sprite", SPRITES_CONTROL_TOKEN="t")
+    Sessions(tmp_path / "data").set_key("a long owner key")
+    assert "a long" not in (tmp_path / "data" / "owner.hash").read_text()
+    assert (await client.post("/api/session", json={"key": "guess"})).status_code == 401
+    assert (await client.post("/api/session", json={"key": "a long owner key"})).status_code == 200
+
+
+async def test_a_forgotten_mode_never_makes_visitors_the_owner(make):
+    client, computer, _ = make(OWNER_KEY="", SPRITES_CONTROL_TOKEN="t")  # SPRITEOS_MODE not set
+    for method, path, body in CHANGES:
+        assert (await client.request(method, path, json=body)).status_code == 401, path
+    assert computer.requests == []
+
+
+async def test_other_sites_cannot_send_changes(make):
+    client, _, _ = make()
+    await signed_in(client)
+    evil = {"Origin": "https://evil.example"}
+    assert (await client.post("/api/examples", headers=evil)).status_code == 403
+    assert (await client.post("/api/demo/break", headers=evil)).status_code == 403
+    for site in ("cross-site", "same-site"):  # another app on the same domain is still another site
+        reply = await client.post("/api/examples", headers={"Sec-Fetch-Site": site})
+        assert reply.status_code == 403
+    same = await client.post("/api/examples", headers={"Origin": "http://os.test"})
+    assert same.status_code == 200
+    proxied = {"Origin": "https://public.example", "Sec-Fetch-Site": "same-origin"}
+    assert (await client.post("/api/examples", headers=proxied)).status_code == 200
+
+
+async def test_anyone_can_break_it_and_it_always_comes_back(make):
+    client, computer, machine = make()
+    broken = (await client.post("/api/demo/break")).json()
+    assert broken["phase"] == "broken" and (computer.home / "rules.py").read_text() == "broken"
+    assert (await client.post("/api/demo/break")).status_code == 409
+    await signed_in(client)
+    assert (await client.post("/api/examples")).status_code == 409  # not while it is broken
+    done = (await client.post("/api/demo/rewind")).json()
+    assert done["phase"] == "done" and done["result"]["verified"]
+    assert (computer.home / "rules.py").read_text() == "fine"
+    assert (await client.post("/api/demo/rewind")).json() == done  # a second press is harmless
+    saves = await machine.saves.list()
+    await client.post("/api/demo/break")
+    assert await machine.saves.list() == saves  # nothing had changed, so no new save point
+    await client.post("/api/demo/rewind")
+
+
+async def test_it_rewinds_by_itself(make):
+    client, computer, machine = make(DEMO_REWIND_AFTER_S=0.2)
+    await client.post("/api/demo/break")
+    for _ in range(100):
+        if machine.demo["phase"] == "done":
+            break
+        await asyncio.sleep(0.05)
+    assert machine.demo["phase"] == "done" and (computer.home / "rules.py").read_text() == "fine"
+
+
+async def test_it_recovers_if_the_control_plane_restarts_while_broken(make):
+    client, computer, machine = make()
+    await client.post("/api/demo/break")
+    await machine.aclose()
+    _, _, again = make()
+    assert again.demo["phase"] == "broken"
+    await again.start()
+    await asyncio.sleep(1.6)
+    assert again.demo["phase"] == "done" and (computer.home / "rules.py").read_text() == "fine"
+
+
+async def test_visitors_cannot_wear_it_out(make):
+    client, _, _ = make(DEMO_GAP_S=60)
+    await client.post("/api/demo/break")
+    await client.post("/api/demo/rewind")
+    refused = await client.post("/api/demo/break")
+    assert refused.status_code == 429 and "Try again in" in refused.json()["detail"]
+    codes = [(await client.post("/api/ask", json={"text": "hello"})).status_code for _ in range(13)]
+    assert codes == [200] * 12 + [429]
+
+
+async def test_an_app_that_does_not_work_is_undone(make):
+    client, computer, _ = make()
+    await signed_in(client)
+    computer.break_apps = True
+    reply = await client.post("/api/apps", json={"name": "a", "kind": "habits"})
+    assert reply.status_code == 422 and "put back as it was: boom" in reply.json()["detail"]
+    assert not (computer.home / "apps" / "new.py").exists()
+
+
+async def test_the_owner_can_rewind_to_a_save_point(make):
+    client, computer, _ = make()
+    await signed_in(client)
+    save = (await client.post("/api/saves")).json()["id"]
+    (computer.home / "rules.py").write_text("changed")
+    assert (await client.post("/api/saves/save-nope/rewind")).status_code == 404
+    done = (await client.post(f"/api/saves/{save}/rewind")).json()
+    assert done["verified"] and (computer.home / "rules.py").read_text() == "fine"
+
+
+def sprite_saves(*replies):
+    queue, seen = list(replies), []
+
+    def handle(request):
+        seen.append((request.method, request.url.path, json.loads(request.content or b"null")))
+        return queue.pop(0)
+    settings = Settings(_env_file=None, SPRITES_CONTROL_TOKEN="t", SPRITEOS_MODE="sprite")
+    return SpriteSaves(settings, httpx.MockTransport(handle)), seen
+
+
+def lines(*events):
+    return httpx.Response(200, text="\n".join(json.dumps(e) for e in events))
+
+
+async def test_sprite_save_points_use_the_real_api_and_notice_late_failures():
+    saves, seen = sprite_saves(
+        lines({"type": "sprite_status"}, {"type": "checkpoint"}),
+        lines({"type": "sprite_status"}, {"type": "restore"}),
+        lines({"type": "sprite_status"}, {"type": "error", "error": "storage_busy"}),
+        lines({"type": "sprite_status"}),
+        httpx.Response(200, json=[{"id": "v11", "comment": "old"}, {"id": "save-2"}, {"id": "save-1"}]),
     )
-    assert mint.status_code == 200
-    body = mint.json()
-    assert body["signed_outside_sprite"] is True
-    token = body["token"]
-
-    ok = client.post(
-        "/api/workos/verify-token",
-        json={"token": token, "required_app": "vault-brief"},
-    )
-    assert ok.status_code == 200 and ok.json()["valid"] is True
-
-    denied = client.post(
-        "/api/workos/verify-token",
-        json={"token": token, "required_app": "app-forge"},
-    )
-    assert denied.status_code == 200 and denied.json()["valid"] is False
-
-    forged = client.post(
-        "/api/workos/verify-token",
-        json={"token": token[:-4] + "0000", "required_app": "vault-brief"},
-    )
-    assert forged.status_code == 200 and forged.json()["valid"] is False
+    made = await saves.create("hello")
+    assert seen[0] == ("POST", "/v1/sprites/spriteos-personal/checkpoint",
+                       {"id": made, "comment": "hello"})
+    await saves.restore(made)
+    assert seen[1][1:] == ("/v1/sprites/spriteos-personal/restore", {"id": made})
+    with pytest.raises(SaveError, match="storage_busy"):
+        await saves.restore(made)
+    with pytest.raises(SaveError, match="without confirming"):
+        await saves.restore(made)
+    assert [s["id"] for s in await saves.list()] == ["save-2", "save-1"]

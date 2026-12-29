@@ -58,7 +58,8 @@ tmp/
 .tmp/
 .local_checkpoints/
 .local_external_state/
-sprite-runtime/app/microapps/generated/*.py
-sprite-runtime/app/microapps/generated/*.json
+sprite-runtime/home/
+control-plane/.data/
+.deploy/
 video_raw/
 recordings/

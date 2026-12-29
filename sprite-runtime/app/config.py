@@ -1,49 +1,29 @@
-"""SpriteOS Runtime configuration — strictly zero provider secrets inside Sprite."""
+"""Runtime settings. None of them is a secret, and none may ever become one."""
 
-from __future__ import annotations
-
-import os
 from pathlib import Path
+
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
+ROOT = Path(__file__).resolve().parent.parent
 
-class RuntimeSettings(BaseSettings):
-    spriteos_mode: str = os.getenv("SPRITEOS_MODE", "local")
-    sprite_name: str = os.getenv("SPRITE_NAME", "spriteos-personal")
-    sprites_gateway_base: str = os.getenv(
-        "SPRITES_GATEWAY_BASE", "https://api.sprites.dev/v1/gateway"
-    )
-    control_plane_url: str = os.getenv("CONTROL_PLANE_URL", "http://127.0.0.1:8090")
-    allowed_origins: str = os.getenv("ALLOWED_ORIGINS", "*")
 
-    box_connector_slug: str = os.getenv("BOX_CONNECTOR_SLUG", "box")
-    box_upload_connector_slug: str = os.getenv("BOX_UPLOAD_CONNECTOR_SLUG", "box-upload")
-    pinecone_connector_slug: str = os.getenv("PINECONE_CONNECTOR_SLUG", "pinecone")
-    pinecone_api_version: str = os.getenv("PINECONE_API_VERSION", "2025-04")
-    deepgram_connector_slug: str = os.getenv("DEEPGRAM_CONNECTOR_SLUG", "deepgram")
-    workos_connector_slug: str = os.getenv("WORKOS_CONNECTOR_SLUG", "workos")
-    workos_org_id: str = os.getenv("WORKOS_ORG_ID", "org_spriteos_personal")
+class Settings(BaseSettings):
+    mode: str = Field("local", alias="SPRITEOS_MODE", pattern="^(local|sprite)$")
+    sprite_name: str = Field("spriteos-personal", alias="SPRITE_NAME")
+    control_plane_url: str = Field("http://127.0.0.1:8090", alias="CONTROL_PLANE_URL")
 
-    pinecone_index_host: str = os.getenv("PINECONE_INDEX_HOST", "")
-    box_root_folder_id: str = os.getenv("BOX_ROOT_FOLDER_ID", "0")
-    workos_client_id: str = os.getenv("WORKOS_CLIENT_ID", "client_spriteos_demo")
+    # Everything the owner can change on this computer lives here, so a rewind visibly undoes it.
+    home: Path = Field(ROOT / "home", alias="SPRITEOS_HOME")
+    # Stands in for Box and Pinecone in local mode only.
+    local_store: Path = Field(ROOT.parent / ".local_external_state", alias="SPRITEOS_LOCAL_STORE")
 
-    runtime_root: Path = Path(__file__).resolve().parent.parent
-    # Local-dev-only external mirror (strictly outside .local_checkpoints/)
-    external_state_dir: Path = (
-        Path(__file__).resolve().parent.parent.parent / ".local_external_state"
-    )
-    generated_apps_dir: Path = (
-        Path(__file__).resolve().parent / "microapps" / "generated"
-    )
-    voice_chips_dir: Path = Path(__file__).resolve().parent.parent / "assets" / "voice_chips"
+    box_folder: str = Field("SpriteOS", alias="BOX_FOLDER_NAME")
+    pinecone_index: str = Field("spriteos-memory", alias="PINECONE_INDEX")
 
     @property
-    def is_sprite_mode(self) -> bool:
-        return self.spriteos_mode.lower() == "sprite"
+    def is_sprite(self) -> bool:
+        return self.mode == "sprite"
 
 
-settings = RuntimeSettings()
-settings.external_state_dir.mkdir(parents=True, exist_ok=True)
-settings.generated_apps_dir.mkdir(parents=True, exist_ok=True)
-settings.voice_chips_dir.mkdir(parents=True, exist_ok=True)
+settings = Settings()

@@ -1,11 +1,12 @@
-# 1-command local launcher for SpriteOS (opens Runtime :8080, Control Plane :8090, HUD :5173)
+# Start SpriteOS on this computer: three windows, then http://localhost:5173
 $root = Split-Path -Parent $PSScriptRoot
-Write-Host "Starting SpriteOS locally..." -ForegroundColor Green
 
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$root\sprite-runtime'; uv run uvicorn app.main:app --host 127.0.0.1 --port 8080 --reload"
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$root\control-plane'; uv run uvicorn app.main:app --host 127.0.0.1 --port 8090 --reload"
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$root\web'; npm run dev"
+function Start-Part($folder, $command) {
+    Start-Process powershell -WorkingDirectory (Join-Path $root $folder) -ArgumentList "-NoExit", "-Command", $command
+}
 
-Start-Sleep -Seconds 3
-Write-Host "SpriteOS Desktop HUD: http://localhost:5173" -ForegroundColor Cyan
-Write-Host "Verify anytime with:  python '$root\scripts\judge_verify.py'" -ForegroundColor Yellow
+if (-not (Test-Path "$root\web\node_modules")) { npm ci --prefix "$root\web" }
+Start-Part "sprite-runtime" "uv run uvicorn app.main:app --port 8080"
+Start-Part "control-plane" "uv run uvicorn app.main:app --port 8090"
+Start-Part "web" "npm run dev"
+Write-Host "Open http://localhost:5173 in a few seconds."

@@ -1,0 +1,221 @@
+import { useState, type FormEvent } from 'react'
+import { api, type Answer, type Finding, type State } from './api'
+import { daysUntil, longDay, plural, sentence, shortDate, title } from './format'
+import { Example, Problem, useAction } from './ui'
+
+function Due({ due }: { due: string | null }) {
+  if (!due) return <span className="due" />
+  const days = daysUntil(due)
+  const [big, small] =
+    days < 0
+      ? [String(-days), days === -1 ? 'day late' : 'days late']
+      : days === 0
+        ? ['0', 'days, due today']
+        : [String(days), days === 1 ? 'day left' : 'days left']
+  return (
+    <span className="due" data-soon={days <= 14 || undefined}>
+      <b>{big}</b>
+      {small}
+    </span>
+  )
+}
+
+function Item({ finding }: { finding: Finding }) {
+  return (
+    <li>
+      <a href={`#/documents/${finding.document_id}`}>
+        <Due due={finding.due} />
+        <span className="what">
+          <b>{finding.who}</b>
+          <span>{finding.facts.map(sentence).join(' ')}</span>
+        </span>
+        {finding.example && <Example />}
+      </a>
+    </li>
+  )
+}
+
+const TRY = ['When is the lease notice deadline?', 'How long do I have to return the gifts?']
+
+function Ask({ state }: { state: State }) {
+  const [text, setText] = useState('')
+  const [answer, setAnswer] = useState<Answer | null>(null)
+  const { busy, error, run } = useAction()
+  const ask = (question: string) =>
+    run(async () => {
+      setText(question)
+      setAnswer(await api<Answer>('POST', '/ask', { text: question }))
+    })
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    void ask(text)
+  }
+  const examples = state.computer?.documents.some((d) => d.example)
+  return (
+    <section className="ask">
+      <h2>Search your documents</h2>
+      <form className="inline" onSubmit={submit}>
+        <input
+          type="search"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          aria-label="What are you looking for?"
+          placeholder="What are you looking for?"
+          minLength={2}
+          maxLength={200}
+          required
+        />
+        <button className="button" disabled={busy}>
+          {busy ? 'Searching' : 'Search'}
+        </button>
+      </form>
+      <Problem>{error}</Problem>
+      {!answer && examples && (
+        <p className="tries">
+          {TRY.map((t) => (
+            <button key={t} className="link" disabled={busy} onClick={() => ask(t)}>
+              {t}
+            </button>
+          ))}
+        </p>
+      )}
+      {answer && (
+        <div className="answer" aria-live="polite">
+          {answer.matches.length === 0 && <p>Nothing in your documents matches that.</p>}
+          {answer.matches.slice(0, 3).map((m) => (
+            <a key={m.document_id} href={`#/documents/${m.document_id}`}>
+              <span>{m.line}</span>
+              <small>{title(m.document)}</small>
+            </a>
+          ))}
+          {answer.matches.length > 0 && (
+            <p className="soft">
+              {answer.searched_with === 'pinecone'
+                ? 'Closest in meaning first, found with Pinecone.'
+                : 'Matched by word, because this is local mode.'}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function Start({ refresh }: { refresh: () => Promise<void> }) {
+  const { busy, error, run } = useAction()
+  return (
+    <div className="empty">
+      <p>There is nothing on this computer yet.</p>
+      <p className="soft">
+        Add four example documents and three example apps. Visitors only ever see the examples.
+      </p>
+      <button
+        className="button"
+        disabled={busy}
+        onClick={() =>
+          run(async () => {
+            await api('POST', '/examples')
+            await refresh()
+          })
+        }
+      >
+        {busy ? 'Adding' : 'Add the examples'}
+      </button>
+      <Problem>{error}</Problem>
+    </div>
+  )
+}
+
+export function Home({ state, refresh }: { state: State; refresh: () => Promise<void> }) {
+  const { role, computer, demo } = state
+  const findings = computer?.findings ?? []
+  const apps = computer?.apps ?? []
+  const nothing = !apps.length && !computer?.documents.length
+  const broken = demo.phase === 'broken'
+  return (
+    <main className="home">
+      {role === 'visitor' ? (
+        <div className="lead">
+          <h1>A personal computer you’re allowed to break</h1>
+          <p>
+            It reads paperwork, spots deadlines and price rises, and runs small apps, all on one
+            Fly.io Sprite. Press Break it to let a rogue program wreck it. Then rewind.
+          </p>
+        </div>
+      ) : (
+        <div className="lead">
+          <h1>{longDay(new Date())}</h1>
+          <p>
+            {computer?.review_error
+              ? 'The program that checks your documents is broken.'
+              : findings.length
+                ? `${plural(findings.length, 'document needs', 'documents need')} a decision${
+                    findings[0].due ? `, the first by ${shortDate(findings[0].due)}` : ''
+                  }.`
+                : 'Nothing needs a decision.'}
+          </p>
+        </div>
+      )}
+      {nothing && !broken && !computer?.documents_error ? (
+        role === 'owner' ? (
+          <Start refresh={refresh} />
+        ) : (
+          <p className="empty">The owner has not added anything to show yet.</p>
+        )
+      ) : (
+        <div className="desk">
+          <section className="needs">
+            <h2>Deadlines and price rises</h2>
+            <Problem>{computer?.documents_error}</Problem>
+            {computer?.review_error ? (
+              <div className="broken-part">
+                <b>The document review stopped working</b>
+                <code>{computer.review_error}</code>
+              </div>
+            ) : (
+              <ul>
+                {findings.map((f) => (
+                  <Item key={f.document_id} finding={f} />
+                ))}
+              </ul>
+            )}
+            {!findings.length && !computer?.review_error && !computer?.documents_error && (
+              <p className="soft">No price rises or deadlines in your documents.</p>
+            )}
+          </section>
+          <div className="side">
+            <Ask state={state} />
+            <section className="tiles">
+              <h2>Apps</h2>
+              {apps.length === 0 &&
+                (broken ? (
+                  <div className="broken-part">
+                    <b>The apps are gone</b>
+                  </div>
+                ) : (
+                  <p className="soft">No apps yet.</p>
+                ))}
+              <ul>
+                {apps.map((app) => (
+                  <li key={app.slug}>
+                    <a href="#/apps">
+                      <span>{app.name}</span>
+                      <b data-alert={app.alert || !app.ok || undefined}>
+                        {app.ok ? app.headline : 'Stopped working'}
+                      </b>
+                      {app.progress != null && (
+                        <span className="bar" aria-hidden="true">
+                          <i style={{ width: `${app.progress * 100}%` }} />
+                        </span>
+                      )}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+        </div>
+      )}
+    </main>
+  )
+}

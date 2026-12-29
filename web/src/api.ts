@@ -1,25 +1,145 @@
-export const RUNTIME_URL =
-  import.meta.env.VITE_RUNTIME_URL || 'http://127.0.0.1:8080'
-export const CONTROL_PLANE_URL =
-  import.meta.env.VITE_CONTROL_PLANE_URL || 'http://127.0.0.1:8090'
+export type Fact =
+  | { kind: 'rise'; percent: number; before: number | null; after: number | null }
+  | { kind: 'date'; label: string; due: string }
 
-export async function apiFetch<T>(
-  url: string,
-  options?: RequestInit,
-): Promise<{ status: number; ok: boolean; data: T }> {
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers || {}),
-    },
-  })
-  const text = await res.text()
-  let data: unknown
+export interface Finding {
+  document_id: string
+  document: string
+  example: boolean
+  who: string
+  due: string | null
+  facts: Fact[]
+}
+
+export interface Doc {
+  id: string
+  name: string
+  text: string
+  updated_at: string
+  example: boolean
+}
+
+export interface Row {
+  text: string
+  value?: string
+  done?: boolean
+  can_toggle?: boolean
+  alert?: boolean
+}
+
+export type Kind = 'habits' | 'budget' | 'countdown'
+
+export interface MiniApp {
+  slug: string
+  name: string
+  example: boolean
+  ok: boolean
+  error?: string
+  kind?: Kind
+  headline?: string
+  note?: string
+  progress?: number | null
+  alert?: boolean
+  add_hint?: string
+  rows?: Row[]
+}
+
+export interface Service {
+  id: string
+  name: string
+  use: string
+  state: 'connected' | 'missing' | 'unknown' | 'local'
+}
+
+export interface Call {
+  at: string
+  service: string
+  method: string
+  path: string
+  purpose: string
+  status: number | null
+  ms: number
+}
+
+export interface Report {
+  hunted: boolean
+  keys_found: number | null
+  found: string[]
+  places: { place: string; found: number }[]
+  usable_services: string[]
+  damage: string[]
+}
+
+export interface Demo {
+  phase: 'idle' | 'breaking' | 'broken' | 'rewinding' | 'done'
+  save?: string
+  report?: Report
+  rewinds_at?: number
+  error?: string
+  finished_at?: number
+  result?: { restore_ms: number; total_ms: number; files: number; verified: boolean }
+}
+
+export interface Computer {
+  mode: 'local' | 'sprite'
+  sprite_name: string
+  secrets_in_env: number
+  services: Service[]
+  calls: Call[]
+  apps: MiniApp[]
+  documents: Doc[]
+  documents_error: string | null
+  findings: Finding[]
+  review_error: string | null
+}
+
+export interface Save {
+  id: string
+  comment: string
+  at: string
+}
+
+export interface State {
+  role: 'owner' | 'visitor'
+  sign_in: boolean
+  demo: Demo
+  now: number
+  activity: { at: string; what: string; ms?: number; keys_found?: number | null }[]
+  computer: Computer | null
+  saves: Save[]
+  problem: string | null
+}
+
+export interface Match {
+  document_id: string
+  document: string
+  line: string
+  score: number
+}
+
+export interface Answer {
+  matches: Match[]
+  searched_with: 'pinecone' | 'words'
+}
+
+export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let reply: Response
   try {
-    data = text ? JSON.parse(text) : {}
+    reply = await fetch(`/api${path}`, {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
   } catch {
-    data = { detail: text || `HTTP ${res.status}` }
+    throw new Error('No connection. Check your internet and try again.')
   }
-  return { status: res.status, ok: res.ok, data: data as T }
+  const data = await reply.json().catch(() => null)
+  if (!reply.ok) {
+    const detail = data?.detail
+    if (typeof detail === 'string') throw new Error(detail)
+    throw new Error(
+      reply.status === 422 ? 'Check what you typed and try again.' : 'Something went wrong. Try again.',
+    )
+  }
+  return data as T
 }

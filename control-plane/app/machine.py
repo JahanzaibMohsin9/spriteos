@@ -1,0 +1,218 @@
+"""The personal Sprite as seen from outside: ask it things, save it, break it, rewind it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from datetime import UTC, datetime
+
+import httpx
+
+from .auth import Signer
+from .config import Settings
+from .saves import SaveError, Saves
+
+log = logging.getLogger(__name__)
+_BACK_ONLINE_S = 60
+_SAVES_TTL_S = 60
+
+
+class RuntimeFailed(RuntimeError):
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status, self.detail = status, detail
+
+
+class Machine:
+    def __init__(self, settings: Settings, signer: Signer, saves: Saves,
+                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._settings, self._signer, self.saves = settings, signer, saves
+        self._http = httpx.AsyncClient(
+            base_url=settings.runtime_url, timeout=90, transport=transport)
+        self._lock = asyncio.Lock()  # one change, save or rewind at a time
+        self._timer: asyncio.Task | None = None
+        settings.data.mkdir(parents=True, exist_ok=True)
+        self._manifests = settings.data / "manifests.json"
+        self._activity = settings.data / "activity.json"
+        self._demo_file = settings.data / "demo.json"
+        self._listed: tuple[float, list[dict]] | None = None
+        self.demo: dict = self._read(self._demo_file, {"phase": "idle"})
+
+    @staticmethod
+    def _read(path, default):
+        try:
+            return json.loads(path.read_text("utf-8"))
+        except (FileNotFoundError, ValueError):
+            return default
+
+    async def start(self) -> None:
+        """If this process stopped while the computer was broken, put it right first."""
+        if self.demo["phase"] in ("breaking", "broken", "rewinding"):
+            self._schedule_rewind(1)
+
+    async def aclose(self) -> None:
+        if self._timer:
+            self._timer.cancel()
+        await self._http.aclose()
+
+    # -- talking to the runtime ------------------------------------------------------
+
+    async def ask(self, method: str, path: str, body: dict | None = None,
+                  role: str = "visitor") -> dict:
+        content = json.dumps(body).encode() if body is not None else b""
+        headers = {"X-SpriteOS-Auth": self._signer.header(method, path, content, role),
+                   "Content-Type": "application/json"}
+        try:
+            reply = await self._http.request(method, path, content=content, headers=headers)
+        except httpx.HTTPError as exc:
+            raise RuntimeFailed(503, "The Sprite is not answering yet.") from exc
+        try:
+            data = reply.json()
+        except ValueError:
+            data = {}
+        if reply.is_error:
+            detail = data.get("detail") if isinstance(data, dict) else None
+            raise RuntimeFailed(reply.status_code, detail if isinstance(detail, str)
+                                else f"The Sprite answered {reply.status_code}.")
+        return data
+
+    # -- activity, kept outside the Sprite -------------------------------------------
+
+    def note(self, what: str, **more) -> None:
+        entries = self._read(self._activity, [])
+        entries.insert(0, {"at": datetime.now(UTC).isoformat(), "what": what, **more})
+        self._activity.write_text(json.dumps(entries[:100]), "utf-8")
+
+    def activity(self) -> list[dict]:
+        return self._read(self._activity, [])[:30]
+
+    # -- save points -----------------------------------------------------------------
+
+    async def list_saves(self) -> list[dict]:
+        if self._listed is None or time.monotonic() - self._listed[0] > _SAVES_TTL_S:
+            self._listed = time.monotonic(), await self.saves.list()
+        return self._listed[1]
+
+    async def _save(self, comment: str) -> str:
+        manifest = await self.ask("GET", "/manifest")
+        save_id = await self.saves.create(comment)
+        self._listed = None
+        known = self._read(self._manifests, {}) | {save_id: manifest}
+        self._manifests.write_text(json.dumps(dict(list(known.items())[-60:])), "utf-8")
+        return save_id
+
+    async def save(self, comment: str) -> str:
+        async with self._lock:
+            self._must_be_whole()
+            save_id = await self._save(comment)
+        self.note("Saved this computer", save=save_id)
+        return save_id
+
+    async def _rewind(self, save_id: str) -> dict:
+        """Restore, wait until it answers, and compare every file in the home folder."""
+        started = time.perf_counter()
+        await self.saves.restore(save_id)
+        restored = time.perf_counter()
+        expected, manifest = self._read(self._manifests, {}).get(save_id), None
+        deadline = restored + _BACK_ONLINE_S
+        while True:
+            try:
+                manifest = await self.ask("GET", "/manifest")
+                if expected is None or manifest == expected:
+                    break
+            except RuntimeFailed:
+                pass
+            if time.perf_counter() > deadline:
+                raise SaveError("the computer did not come back as it was saved")
+            await asyncio.sleep(0.15)
+        done = time.perf_counter()
+        return {
+            "save": save_id, "restore_ms": round((restored - started) * 1000),
+            "total_ms": round((done - started) * 1000), "files": len(manifest),
+            "verified": expected is not None,
+        }
+
+    async def rewind(self, save_id: str) -> dict:
+        async with self._lock:
+            self._must_be_whole()
+            if save_id not in {s["id"] for s in await self.saves.list()}:
+                raise RuntimeFailed(404, "That save point does not exist.")
+            result = await self._rewind(save_id)
+        self.note("Rewound this computer", save=save_id, ms=result["total_ms"])
+        return result
+
+    def _must_be_whole(self) -> None:
+        if self.demo["phase"] in ("breaking", "broken", "rewinding"):
+            raise RuntimeFailed(409, "The computer is broken right now. Rewind it first.")
+
+    async def change(self, method: str, path: str, body: dict | None, *,
+                     save_as: str | None = None) -> dict:
+        """An owner change, with a save point first if it could go wrong."""
+        async with self._lock:
+            self._must_be_whole()
+            save_id = await self._save(save_as) if save_as else None
+            done = await self.ask(method, path, body, role="owner")
+            if save_id and done.get("ok") is False:
+                await self._rewind(save_id)
+                self.note("Undid a change that did not work", save=save_id)
+                raise RuntimeFailed(422, "It did not work, so the computer was put back as it was: "
+                                         f"{done.get('error')}")
+            return done
+
+    # -- the public demo -------------------------------------------------------------
+
+    def _set_demo(self, **demo) -> dict:
+        self.demo = demo
+        self._demo_file.write_text(json.dumps(demo), "utf-8")
+        return demo
+
+    async def break_it(self) -> dict:
+        """Save, then let a hostile program loose. A rewind always follows, asked for or not."""
+        async with self._lock:
+            self._must_be_whole()
+            manifest = await self.ask("GET", "/manifest")
+            latest = next(iter(await self.saves.list()), None)
+            if latest and self._read(self._manifests, {}).get(latest["id"]) == manifest:
+                save_id = latest["id"]  # nothing changed since, so that one will do
+            else:
+                save_id = await self._save("Before the rogue program")
+            self._set_demo(phase="breaking", save=save_id)
+            self._schedule_rewind(self._settings.demo_rewind_after_s)
+            report = await self.ask("POST", "/rogue", role="owner")
+            self.note("A rogue program ran", keys_found=report["keys_found"])
+            return self._set_demo(
+                phase="broken", save=save_id, report=report,
+                rewinds_at=time.time() + self._settings.demo_rewind_after_s)
+
+    async def rewind_demo(self) -> dict:
+        async with self._lock:
+            if self.demo["phase"] not in ("breaking", "broken", "rewinding"):
+                return self.demo
+            save_id, report = self.demo["save"], self.demo.get("report")
+            self._set_demo(phase="rewinding", save=save_id, report=report)
+            try:
+                result = await self._rewind(save_id)
+            except (SaveError, RuntimeFailed) as exc:
+                self._set_demo(phase="broken", save=save_id, report=report, error=str(exc),
+                               rewinds_at=time.time() + 15)
+                self._schedule_rewind(15)
+                raise
+            if self._timer and self._timer is not asyncio.current_task():
+                self._timer.cancel()
+            self.note("Rewound after the rogue program", save=save_id, ms=result["total_ms"])
+            return self._set_demo(phase="done", save=save_id, report=report, result=result,
+                                  finished_at=time.time())
+
+    def _schedule_rewind(self, after_s: float) -> None:
+        async def later() -> None:
+            await asyncio.sleep(after_s)
+            try:
+                await self.rewind_demo()
+            except Exception:
+                log.exception("automatic rewind failed; another try is scheduled")
+
+        if self._timer and self._timer is not asyncio.current_task():
+            self._timer.cancel()
+        self._timer = asyncio.create_task(later())

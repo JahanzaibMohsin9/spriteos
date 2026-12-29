@@ -1,0 +1,213 @@
+"""SpriteOS control plane: the only public door to the personal Sprite.
+
+It runs outside that Sprite and holds what the Sprite must never have: the Sprites API token, the
+key that signs requests, and the owner's sign-in.
+"""
+
+import time
+from contextlib import asynccontextmanager
+from typing import Annotated, Literal
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .auth import COOKIE, SESSION_S, Limiter, Sessions, Signer
+from .config import Settings
+from .machine import Machine, RuntimeFailed
+from .saves import SaveError, make_saves
+
+
+def create_app(settings: Settings | None = None,
+               runtime_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+    settings = settings or Settings()
+    signer = Signer(settings.data)
+    sessions = Sessions(settings.data, settings.owner_key.get_secret_value())
+    machine = Machine(settings, signer, make_saves(settings), runtime_transport)
+    sign_ins, questions = Limiter(8, 300), Limiter(12, 60)
+    all_questions, demos = Limiter(40, 60), Limiter(settings.demo_per_day, 86_400)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        await machine.start()
+        yield
+        await machine.aclose()
+
+    app = FastAPI(title="SpriteOS control plane", lifespan=lifespan, docs_url=None,
+                  redoc_url=None, openapi_url=None)
+    app.state.machine = machine
+
+    @app.middleware("http")
+    async def protect(request: Request, call_next):
+        # Browsers say which site a change comes from. One from another site is refused.
+        # Sec-Fetch-Site still holds when a proxy in between rewrites the host name.
+        site, origin = request.headers.get("sec-fetch-site"), request.headers.get("origin")
+        foreign = site not in ("same-origin", "none") if site else (
+            origin is not None and origin.split("://")[-1] != request.headers.get("host"))
+        if request.method not in ("GET", "HEAD") and foreign:
+            return JSONResponse({"detail": "This request came from another site."}, 403)
+        reply = await call_next(request)
+        reply.headers.update({
+            "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                                       "img-src 'self' data:; frame-ancestors 'none'",
+        })
+        if request.url.path.startswith("/api/"):
+            reply.headers["Cache-Control"] = "no-store"
+        return reply
+
+    @app.exception_handler(RuntimeFailed)
+    async def runtime_failed(_: Request, exc: RuntimeFailed) -> JSONResponse:
+        return JSONResponse({"detail": exc.detail}, exc.status)
+
+    @app.exception_handler(SaveError)
+    async def save_failed(_: Request, exc: SaveError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, 502)
+
+    def role(request: Request) -> str:
+        if not sessions.enabled and not settings.is_sprite:
+            return "owner"  # on your own machine, with no key set
+        return "owner" if sessions.valid(request.cookies.get(COOKIE, "")) else "visitor"
+
+    def owner(who: Annotated[str, Depends(role)]) -> None:
+        if who != "owner":
+            raise HTTPException(401, "Sign in as the owner to do this.")
+
+    def address(request: Request) -> str:
+        return request.headers.get("fly-client-ip") or (
+            request.client.host if request.client else "")
+
+    Who = Annotated[str, Depends(role)]
+    OwnerOnly = [Depends(owner)]
+
+    @app.get("/health")
+    async def health() -> dict:
+        return {"status": "ok", "mode": "sprite" if settings.is_sprite else "local"}
+
+    @app.get("/api/public-key")
+    async def public_key() -> dict:
+        return {"ed25519": signer.public}
+
+    # -- signing in ------------------------------------------------------------------
+
+    class Key(BaseModel):
+        key: str = Field(max_length=200)
+
+    @app.post("/api/session")
+    async def sign_in(body: Key, request: Request, response: Response) -> dict:
+        if not sessions.enabled:
+            raise HTTPException(409, "Owner sign-in is off. Run python -m app.owner on the server.")
+        if not sign_ins.allow(address(request)):
+            raise HTTPException(429, "Too many tries. Wait five minutes.")
+        cookie = sessions.open(body.key)
+        if cookie is None:
+            raise HTTPException(401, "That is not the owner key.")
+        response.set_cookie(COOKIE, cookie, max_age=SESSION_S, httponly=True, samesite="strict",
+                            secure=settings.is_sprite)
+        return {"role": "owner"}
+
+    @app.delete("/api/session")
+    async def sign_out(response: Response) -> dict:
+        response.delete_cookie(COOKIE)
+        return {"role": "visitor"}
+
+    # -- looking around --------------------------------------------------------------
+
+    @app.get("/api/state")
+    async def state(who: Who) -> dict:
+        found = {"role": who, "sign_in": sessions.enabled, "demo": machine.demo, "now": time.time(),
+                 "activity": machine.activity(), "computer": None, "saves": [], "problem": None}
+        try:
+            found["computer"] = await machine.ask("GET", "/state", role=who)
+            found["saves"] = (await machine.list_saves())[:40]
+        except (RuntimeFailed, SaveError) as exc:
+            found["problem"] = str(exc)
+        return found
+
+    class Question(BaseModel):
+        text: str = Field(min_length=2, max_length=200)
+
+    @app.post("/api/ask")
+    async def ask(body: Question, request: Request, who: Who) -> dict:
+        if who != "owner" and not (questions.allow(address(request)) and all_questions.allow()):
+            raise HTTPException(429, "Too many questions at once. Try again in a minute.")
+        return await machine.ask("POST", "/ask", body.model_dump(), role=who)
+
+    @app.get("/api/apps/{slug}/source")
+    async def app_source(slug: str, who: Who) -> dict:
+        return await machine.ask("GET", f"/apps/{slug}/source", role=who)
+
+    # -- the demo anyone may run -----------------------------------------------------
+
+    @app.post("/api/demo/break")
+    async def break_it(who: Who) -> dict:
+        since = time.time() - machine.demo.get("finished_at", 0)
+        if who != "owner":
+            if since < settings.demo_gap_s:
+                wait = round(settings.demo_gap_s - since) + 1
+                raise HTTPException(429, f"Someone just did this. Try again in {wait} seconds.")
+            if not demos.allow():
+                raise HTTPException(429, "That is all for today. It works again tomorrow.")
+        return await machine.break_it()
+
+    @app.post("/api/demo/rewind")
+    async def rewind_demo() -> dict:
+        return await machine.rewind_demo()
+
+    # -- the owner's changes ---------------------------------------------------------
+
+    class NewDocument(BaseModel):
+        name: str = Field(min_length=1, max_length=80)
+        text: str = Field(min_length=1, max_length=20_000)
+
+    @app.post("/api/documents", dependencies=OwnerOnly)
+    async def add_document(body: NewDocument) -> dict:
+        done = await machine.change("POST", "/documents", body.model_dump())
+        machine.note("Added a document")
+        return done
+
+    @app.post("/api/examples", dependencies=OwnerOnly)
+    async def add_examples() -> dict:
+        done = await machine.change("POST", "/examples", None, save_as="Before adding examples")
+        machine.note("Added the examples")
+        return done
+
+    class NewApp(BaseModel):
+        name: str = Field(min_length=1, max_length=40)
+        kind: Literal["habits", "budget", "countdown"]
+
+    @app.post("/api/apps", dependencies=OwnerOnly)
+    async def create_app_(body: NewApp) -> dict:
+        done = await machine.change("POST", "/apps", body.model_dump(),
+                                    save_as="Before adding an app")
+        machine.note("Added an app")
+        return done
+
+    class Action(BaseModel):
+        action: Literal["add", "toggle", "remove"]
+        value: str = Field(max_length=200)
+
+    @app.post("/api/apps/{slug}", dependencies=OwnerOnly)
+    async def act(slug: str, body: Action) -> dict:
+        return await machine.change("POST", f"/apps/{slug}", body.model_dump())
+
+    @app.delete("/api/apps/{slug}", dependencies=OwnerOnly)
+    async def delete_app(slug: str) -> dict:
+        done = await machine.change("DELETE", f"/apps/{slug}", None,
+                                    save_as="Before removing an app")
+        machine.note("Removed an app")
+        return done
+
+    @app.post("/api/saves", dependencies=OwnerOnly)
+    async def save() -> dict:
+        return {"id": await machine.save("Saved by hand")}
+
+    @app.post("/api/saves/{save_id}/rewind", dependencies=OwnerOnly)
+    async def rewind(save_id: str) -> dict:
+        return await machine.rewind(save_id)
+
+    if (settings.static / "index.html").exists():
+        app.mount("/", StaticFiles(directory=settings.static, html=True))
+    return app

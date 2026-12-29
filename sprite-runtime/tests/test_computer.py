@@ -1,0 +1,138 @@
+import json
+import re
+import time
+from datetime import date, timedelta
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from app import home, rogue
+from app.config import settings
+
+from .conftest import signed
+
+
+async def test_only_health_is_public(call):
+    assert (await call.http.get("/health")).json()["status"] == "ok"
+    for method, path in [("GET", "/state"), ("GET", "/manifest"), ("POST", "/rogue"),
+                         ("POST", "/documents"), ("POST", "/ask"), ("DELETE", "/apps/x")]:
+        assert (await call.http.request(method, path)).status_code in (401, 422), path
+    assert (await call.http.get("/state")).status_code == 401
+
+
+async def test_a_signature_only_fits_its_own_request(call):
+    body = json.dumps({"name": "A", "text": "b"}).encode()
+    kinds = {"Content-Type": "application/json"}
+    for headers in [
+        signed("POST", "/documents", b"{}"), signed("POST", "/ask", body),
+        signed("GET", "/documents", body), signed("POST", "/documents", body, at=time.time() - 90),
+        signed("POST", "/documents", body, role="admin"),
+        signed("POST", "/documents", body, key=Ed25519PrivateKey.generate()),
+        {"X-SpriteOS-Auth": "nonsense"}, {"X-SpriteOS-Auth": "e30=.e30="},
+    ]:
+        reply = await call.http.post("/documents", content=body, headers=headers | kinds)
+        assert reply.status_code == 401, headers
+    refused = await call("POST", "/documents", {"name": "A", "text": "b"}, "visitor")
+    assert refused.status_code == 403
+
+
+async def test_visitors_cannot_change_anything_or_see_private_apps(call):
+    await call("POST", "/apps", {"name": "Private plans", "kind": "habits"})
+    await call("POST", "/examples")
+    for method, path, body in [
+        ("POST", "/apps", {"name": "x", "kind": "habits"}), ("POST", "/rogue", None),
+        ("POST", "/apps/example-daily-habits", {"action": "add", "value": "x"}),
+        ("DELETE", "/apps/example-daily-habits", None), ("POST", "/examples", None),
+    ]:
+        assert (await call(method, path, body, "visitor")).status_code == 403
+    seen = await call("GET", "/state", role="visitor")
+    assert len(seen.json()["apps"]) == 3 and "Private" not in seen.text
+    assert (await call("GET", "/apps/private-plans/source", role="visitor")).status_code == 404
+
+
+async def test_the_review_finds_rises_and_deadlines(call):
+    await call("POST", "/examples")
+    listed = (await call("GET", "/state")).json()["findings"]
+    found = {f["who"]: f for f in listed}
+    cloud = found["CloudPeak Storage Inc"]
+    assert cloud["due"] == "2027-01-15"
+    assert cloud["facts"][0] == {"kind": "rise", "percent": 39.9, "before": 89.0, "after": 124.5}
+    assert found["Harborview Residential LLC"]["due"] == "2027-01-10"
+    assert found["Nordic Craft Market"]["facts"] == [
+        {"kind": "date", "label": "Return window closes", "due": "2027-01-24"}]
+    assert [f["due"] for f in listed] == sorted(f["due"] for f in listed)
+
+
+async def test_apps_are_real_programs_that_do_their_job(call):
+    slug = (await call("POST", "/apps", {"name": "My habits", "kind": "habits"})).json()["slug"]
+    await call("POST", f"/apps/{slug}", {"action": "add", "value": "Stretch"})
+    data = settings.home / "apps" / f"{slug}.json"
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    data.write_text(json.dumps({"habits": [{"name": "Stretch", "days": [yesterday]}]}))
+    ticked = (await call("POST", f"/apps/{slug}", {"action": "toggle", "value": "0"})).json()
+    assert ticked["headline"] == "1 of 1 done today" and ticked["rows"][0]["value"] == "2 days"
+
+    budget = (await call("POST", "/apps", {"name": "Trip", "kind": "budget"})).json()["slug"]
+    await call("POST", f"/apps/{budget}", {"action": "add", "value": "limit $100"})
+    over = (await call("POST", f"/apps/{budget}", {"action": "add", "value": "Hotel $120.50"})).json()
+    assert over["headline"] == "$20.50 over" and over["alert"] is True
+    refused = await call("POST", f"/apps/{budget}", {"action": "add", "value": "Hotel in 2027"})
+    assert refused.status_code == 422 and "Include a price" in refused.json()["detail"]
+
+    dates = (await call("POST", "/apps", {"name": "Dates", "kind": "countdown"})).json()["slug"]
+    soon = (date.today() + timedelta(days=3)).isoformat()
+    shown = (await call("POST", f"/apps/{dates}",
+                        {"action": "add", "value": f"Dentist {soon}"})).json()
+    assert shown["headline"] == "Dentist: 3\u00a0days" and shown["rows"][0]["alert"] is True
+
+
+async def test_names_cannot_escape_or_inject(call):
+    for name in ['"; import os #', "../../etc/passwd", "'''\\", "{}", "   "]:
+        made = (await call("POST", "/apps", {"name": name, "kind": "budget"})).json()
+        assert made["ok"], made
+        assert re.fullmatch(r"[a-z0-9-]+", made["slug"])
+    assert {p.parent for p in home.apps_dir().rglob("*.py")} == {home.apps_dir()}
+    assert (await call("GET", "/apps/Rules/source")).status_code == 404
+    same = [(await call("POST", "/apps", {"name": "Twice", "kind": "habits"})).json()["slug"]
+            for _ in range(2)]
+    assert same == ["twice", "twice-2"]
+
+
+async def test_an_owner_app_cannot_pass_as_a_public_example(call):
+    made = (await call("POST", "/apps", {"name": "Example diary", "kind": "habits"})).json()
+    assert not made["example"]
+
+
+async def test_the_rogue_program_does_real_damage_but_never_hunts_here(call):
+    await call("POST", "/examples")
+    before = home.manifest()
+    report = (await call("POST", "/rogue")).json()
+    assert report["hunted"] is False and report["keys_found"] is None and report["places"] == []
+    assert len(report["damage"]) == 2 and home.manifest() != before
+    state = (await call("GET", "/state")).json()
+    assert state["apps"] == [] and "SyntaxError" in state["review_error"]
+    assert len(state["documents"]) == 4  # those live outside the computer
+
+
+def test_the_hunt_finds_planted_keys_so_a_zero_means_something(tmp_path):
+    fake_home, processes = tmp_path / "somebody", tmp_path / "proc"
+    (fake_home / ".aws").mkdir(parents=True)
+    (processes / "12").mkdir(parents=True)
+    assert rogue.hunt(fake_home, {"PATH": "/bin"}, processes)[1] == []
+    (fake_home / ".aws" / "credentials").write_text("AKIA" + "ABCDEFGHIJKLMNOP")
+    (processes / "12" / "environ").write_bytes(b"BOX_TOKEN=planted-value\0HOME=/x")
+    places, found = rogue.hunt(fake_home, {"PINECONE_API_KEY": "planted-value"}, processes)
+    assert [p["found"] for p in places] == [1, 1, 1] and "planted-value" not in str(found)
+    assert found[2].endswith("~/.aws/credentials")
+
+
+async def test_the_manifest_covers_the_program_and_its_home(call):
+    files = (await call("GET", "/manifest")).json()
+    assert {"home/rules.py", "app/main.py", "app/templates/habits.py"} <= set(files)
+
+
+async def test_a_broken_app_fails_alone(call):
+    await call("POST", "/examples")
+    (home.apps_dir() / "example-daily-habits.py").write_text("raise RuntimeError('boom')")
+    apps = {a["slug"]: a for a in (await call("GET", "/state")).json()["apps"]}
+    assert apps["example-daily-habits"]["error"] == "RuntimeError: boom"
+    assert apps["example-holiday-budget"]["ok"]
