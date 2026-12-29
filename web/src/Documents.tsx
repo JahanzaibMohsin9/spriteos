@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { api, type State } from './api'
+import { Composer, isBusy } from './Builds'
 import { dayAndClock, sentence, title } from './format'
 import { Dialog, Example, Problem, useAction } from './ui'
 
@@ -63,6 +64,7 @@ function NewDocument(props: { onClose: () => void; refresh: () => Promise<void>;
 export function Documents(props: { state: State; id: string; refresh: () => Promise<void> }) {
   const { state, id, refresh } = props
   const [adding, setAdding] = useState(false)
+  const [making, setMaking] = useState(false)
   const computer = state.computer
   const documents = computer?.documents ?? []
   const open = documents.find((d) => d.id === id)
@@ -114,8 +116,29 @@ export function Documents(props: { state: State; id: string; refresh: () => Prom
             </header>
             {finding && <p className="noted">{finding.facts.map(sentence).join(' ')}</p>}
             <div className="text">{reading.text}</div>
+            {state.can_build && (
+              <button
+                className="quiet make"
+                disabled={state.builds.some(isBusy)}
+                onClick={() => setMaking(true)}
+              >
+                Make an app from this
+              </button>
+            )}
           </article>
         </div>
+      )}
+      {making && reading && (
+        <Dialog title={`An app from ${title(reading.name)}`} onClose={() => setMaking(false)}>
+          <Composer
+            doc={reading}
+            refresh={refresh}
+            onDone={() => {
+              setMaking(false)
+              location.hash = '/apps'
+            }}
+          />
+        </Dialog>
       )}
       {adding && (
         <NewDocument

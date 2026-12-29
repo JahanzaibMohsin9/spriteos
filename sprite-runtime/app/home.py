@@ -23,10 +23,15 @@ TEMPLATES = Path(__file__).parent / "templates"
 KINDS = ("habits", "budget", "countdown")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 TIME_LIMIT_S = 10
-# On a Sprite every app runs with no network and without the machine's own control socket. So code
-# nobody has read yet cannot reach Box, Pinecone, the internet or this Sprite's settings.
-LOCKED = ("unshare", "--map-root-user", "--net", "--mount", "sh", "-c",
-          'mount -t tmpfs none /.sprite && exec "$@"', "app")
+# On a Sprite every app runs locked in, because nobody may have read its code yet. It has no network,
+# so it cannot reach Box, Pinecone or the internet. It cannot see other programs or the machine's
+# control socket. The whole disk is read-only except the apps folder, so it cannot change this
+# runtime, which does have a network. And it has no privileges to undo any of that.
+LOCKED = (
+    "unshare", "--map-root-user", "--net", "--mount", "--pid", "--fork", "--kill-child", "sh", "-c",
+    'mount -t tmpfs none /.sprite && mount -t tmpfs none /proc && mount --bind "$1" "$1" '
+    '&& mount -o remount,bind,ro / && shift '
+    '&& exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs "$@"', "app")
 _views: dict[str, object] = {}
 testing: set[str] = set()  # apps being tried out right now, with made-up entries in them
 
@@ -103,7 +108,8 @@ async def run(program: Path, *args: str, stdin: str = "") -> object:
     if not program.exists():
         raise ProgramError(f"{program.name} is missing")
 
-    locked = LOCKED if settings.is_sprite and program.parent == apps_dir() else ()
+    locked = (*LOCKED, str(apps_dir())) if settings.is_sprite and LOCKED \
+        and program.parent == apps_dir() else ()
 
     def go() -> subprocess.CompletedProcess:
         return subprocess.run(

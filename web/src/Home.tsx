@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { api, type Answer, type Finding, type State } from './api'
+import { WrittenHere } from './Builds'
 import { daysUntil, longDay, plural, sentence, shortDate, title } from './format'
 import { Example, Problem, useAction } from './ui'
 
@@ -230,6 +231,7 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
                 ))}
               </ul>
             </section>
+            <WrittenHere state={state} />
           </div>
         </div>
       )}

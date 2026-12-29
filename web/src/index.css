@@ -427,6 +427,18 @@ input[type='radio'] {
   background: var(--blue);
   transition: width 0.25s ease-out;
 }
+.written h2 {
+  margin-bottom: 8px;
+}
+.written li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.written span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
 .broken-part {
   padding: 16px;
   border: 1px solid var(--red);
@@ -524,6 +536,9 @@ input[type='radio'] {
   line-height: 1.75;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.paper .make {
+  margin-top: 28px;
 }
 .back {
   display: none;

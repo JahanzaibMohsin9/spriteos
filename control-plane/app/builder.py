@@ -21,8 +21,8 @@ _BUSY = ("planning", "writing", "testing", "rewinding")
 
 class Writer(Protocol):
     async def ready(self) -> bool: ...
-    async def plan(self, request: str, current: dict | None) -> dict: ...
-    async def write(self, request: str, current: dict | None, plan: dict, lessons: list[str],
+    async def plan(self, request: str, given: dict) -> dict: ...
+    async def write(self, request: str, given: dict, plan: dict, lessons: list[str],
                     failures: list[dict]) -> dict: ...
 
 
@@ -58,20 +58,30 @@ class Builder:
     def busy(self) -> bool:
         return any(b["state"] in _BUSY for b in self._builds)
 
-    async def begin(self, request: str, slug: str | None, public: bool) -> dict:
+    async def begin(self, request: str, slug: str | None, public: bool,
+                    document_id: str | None = None) -> dict:
         if self.busy:
             raise RuntimeFailed(409, "One build at a time. The current one is not finished yet.")
         if not await self.writer.ready():
             raise RuntimeFailed(409, "Claude is not signed in on the control Sprite yet.")
-        if self.busy:  # another request got here while that was being checked
+        document = None
+        if document_id and not slug:
+            documents = (await self._machine.ask("GET", "/state", role="owner"))["documents"]
+            document = next((d for d in documents if d["id"] == document_id), None)
+            if document is None:
+                raise RuntimeFailed(404, "That document is not there any more.")
+            # The app will hold what the document says, so a private one makes a private app.
+            public = public and document["example"]
+        if self.busy:  # another request got here while those were being checked
             raise RuntimeFailed(409, "One build at a time. The current one is not finished yet.")
         build = {"id": secrets.token_hex(6), "request": request, "slug": slug, "name": None,
+                 "document": document and document["name"],
                  "change": bool(slug), "state": "planning", "started": time.time(),
                  "public": slug.startswith("example-") if slug else public,
                  "checks": [], "lessons": [], "tries": [], "learned": None, "error": None}
         self._builds = [build, *self._builds][:_KEEP]
         self._keep()
-        self._task = asyncio.create_task(self._run(build))
+        self._task = asyncio.create_task(self._run(build, document))
         return build
 
     def _set(self, build: dict, state: str, **more) -> None:
@@ -80,10 +90,10 @@ class Builder:
             build["finished"] = time.time()
         self._keep()
 
-    async def _run(self, build: dict) -> None:
+    async def _run(self, build: dict, document: dict | None) -> None:
         try:
             await self._machine.stay_awake(600)
-            await self._build(build)
+            await self._build(build, document)
         except (WriterError, RuntimeFailed, SaveError) as exc:
             self._set(build, "failed", error=str(exc))
         except Exception:
@@ -92,15 +102,15 @@ class Builder:
         finally:
             await self._machine.stay_awake(0)
 
-    async def _build(self, build: dict) -> None:
+    async def _build(self, build: dict, document: dict | None) -> None:
         machine, request = self._machine, build["request"]
-        current = None
+        given = {"document": document} if document else {}
         if slug := build["slug"]:
             code = (await machine.ask("GET", f"/apps/{slug}/source", role="owner"))["source"]
             apps = (await machine.ask("GET", "/state", role="owner"))["apps"]
-            current = {"code": code, "view": next(a for a in apps if a["slug"] == slug)}
+            given = {"app": {"code": code, "view": next(a for a in apps if a["slug"] == slug)}}
         plan, build["lessons"] = await asyncio.gather(
-            self.writer.plan(request, current), self._lessons(request))
+            self.writer.plan(request, given), self._lessons(request))
         plan["name"] = " ".join(plan["name"].split())[:40] or "App"
         plan["checks"] = [c | {"value": c["value"][:200], "shows": c["shows"][:120]}
                           for c in plan["checks"][:8]]
@@ -114,7 +124,7 @@ class Builder:
             self._set(build, "writing")
             await machine.stay_awake(600)
             started = time.time()
-            wrote = await self.writer.write(request, current, plan, build["lessons"], failures)
+            wrote = await self.writer.write(request, given, plan, build["lessons"], failures)
             lesson = wrote.get("lesson") or lesson
             attempt = {"lines": wrote["code"].count("\n") + 1,
                        "write_s": round(time.time() - started, 1),

@@ -24,11 +24,11 @@ class FakeClaude:
     async def ready(self):
         return self.signed_in
 
-    async def plan(self, request, current):
+    async def plan(self, request, given):
         return json.loads(json.dumps(PLAN))
 
-    async def write(self, request, current, plan, lessons, failures):
-        self.asked.append({"lessons": lessons, "failures": list(failures), "current": current})
+    async def write(self, request, given, plan, lessons, failures):
+        self.asked.append({"lessons": lessons, "failures": list(failures), "given": given})
         await self.go_on.wait()
         code = self.programs.pop(0)
         if isinstance(code, Exception):
@@ -58,7 +58,10 @@ def site(make, monkeypatch):  # noqa: F811
                                                      "passed": ["Opens"], "error": "it forgot"})
                 return httpx.Response(200, json={"ok": True, "slug": "water", "passed": ["Opens"]})
             if path == "/state":
-                return httpx.Response(200, json={"apps": [{"slug": "water", "headline": "x"}]})
+                return httpx.Response(200, json={
+                    "apps": [{"slug": "water", "headline": "x"}],
+                    "documents": [{"id": "1", "name": "Lease", "text": "Rent", "example": True},
+                                  {"id": "2", "name": "Salary", "text": "Pay", "example": False}]})
             if path.endswith("/source"):
                 return httpx.Response(200, json={"source": "old code"})
             return real(request)
@@ -113,11 +116,23 @@ async def test_changing_an_app_gives_claude_its_code_and_keeps_it_private(site):
     await client.post("/api/builds", json={"request": "Show a total too", "slug": "water"})
     build = await finished(client)
     assert build["change"] and not build["public"]
-    assert claude.asked[0]["current"]["code"] == "old code"
+    assert claude.asked[0]["given"]["app"]["code"] == "old code"
     assert next(b for p, b in seen if p == "/builds")["slug"] == "water"
     await client.delete("/api/session")
     seen_by_visitor = (await client.get("/api/state")).json()
     assert seen_by_visitor["builds"] == [] and not seen_by_visitor["can_build"]
+
+
+@pytest.mark.parametrize(("document", "public"), [("1", True), ("2", False)])
+async def test_an_app_from_a_private_document_is_never_shown_to_visitors(site, document, public):
+    client, _, claude, seen, _ = site("good")
+    await signed_in(client)
+    body = {"request": "Make a checklist", "document_id": document, "public": True}
+    assert (await client.post("/api/builds", json=body | {"document_id": "9"})).status_code == 404
+    assert (await client.post("/api/builds", json=body)).status_code == 200
+    assert (await finished(client))["public"] is public
+    assert claude.asked[0]["given"]["document"]["id"] == document
+    assert next(b for p, b in seen if p == "/builds")["example"] is public
 
 
 async def test_who_may_build_and_when(site):
@@ -158,7 +173,7 @@ async def test_claude_gets_no_tools_and_none_of_our_secrets(monkeypatch):
     monkeypatch.setattr("app.writer.subprocess.run", run)
     monkeypatch.setenv("SPRITES_CONTROL_TOKEN", "t")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
-    assert await Claude("opus", "medium").plan("Count water", None) == PLAN
+    assert await Claude("opus", "medium").plan("Count water", {}) == PLAN
     args, more = calls[0]
     assert args[args.index("--tools") + 1] == "" and "--safe-mode" in args
     assert not {"SPRITES_CONTROL_TOKEN", "ANTHROPIC_API_KEY"} & more["env"].keys()

@@ -184,11 +184,12 @@ def create_app(settings: Settings | None = None,
     class NewBuild(BaseModel):
         request: str = Field(min_length=8, max_length=600)
         slug: str | None = Field(None, max_length=80, pattern=r"^[a-z0-9-]+$")
+        document_id: str | None = Field(None, max_length=80)
         public: bool = False
 
     @app.post("/api/builds", dependencies=OwnerOnly)
     async def build(body: NewBuild) -> dict:
-        return await builder.begin(body.request, body.slug, body.public)
+        return await builder.begin(body.request, body.slug, body.public, body.document_id)
 
     class NewApp(BaseModel):
         name: str = Field(min_length=1, max_length=40)

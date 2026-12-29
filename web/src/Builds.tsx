@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { api, type Build, type Check, type MiniApp, type State } from './api'
-import { plural, seconds } from './format'
+import { api, type Build, type Check, type Doc, type MiniApp, type State } from './api'
+import { plural, seconds, title } from './format'
 import { Dialog, Problem, useAction } from './ui'
 
 type Refresh = { refresh: () => Promise<void> }
@@ -34,7 +34,10 @@ export function BuildLog({ build, local }: { build: Build; local: boolean }) {
   const computer = local ? 'home folder' : 'whole computer'
   return (
     <div className="log">
-      <blockquote>{build.request}</blockquote>
+      <blockquote>
+        {build.request}
+        {build.document && <> (from the document “{title(build.document)}”)</>}
+      </blockquote>
       <ol>
         {build.checks.length > 0 && (
           <li data-kind="plan">
@@ -118,16 +121,23 @@ const IDEAS = [
   'A packing list that groups things by bag and shows what is left',
 ]
 
+const FROM_DOCUMENT = 'A checklist of what to do about this, with the deadline and the amounts in it'
+
 /** The owner describes an app, or a change to one, in a sentence. */
-export function Composer(props: { app?: MiniApp; onDone?: () => void } & Refresh) {
-  const { app, onDone, refresh } = props
-  const [text, setText] = useState('')
+export function Composer(props: { app?: MiniApp; doc?: Doc; onDone?: () => void } & Refresh) {
+  const { app, doc, onDone, refresh } = props
+  const [text, setText] = useState(doc ? FROM_DOCUMENT : '')
   const [shown, setShown] = useState(false)
   const { busy, error, run } = useAction()
   async function submit(event: FormEvent) {
     event.preventDefault()
     const begun = await run(async () => {
-      await api('POST', '/builds', { request: text, slug: app?.slug, public: shown })
+      await api('POST', '/builds', {
+        request: text,
+        slug: app?.slug,
+        document_id: doc?.id,
+        public: shown,
+      })
       await refresh()
     })
     if (begun) {
@@ -138,9 +148,9 @@ export function Composer(props: { app?: MiniApp; onDone?: () => void } & Refresh
   return (
     <form className="composer" onSubmit={submit}>
       <label className="field">
-        {app ? 'What should change?' : 'Describe an app'}
+        {app ? 'What should change?' : doc ? 'What should it do?' : 'Describe an app'}
         <textarea
-          rows={app ? 3 : 2}
+          rows={app || doc ? 3 : 2}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={app ? 'Show the total for this week too' : 'Say what you type into it and what it should show'}
@@ -149,7 +159,7 @@ export function Composer(props: { app?: MiniApp; onDone?: () => void } & Refresh
           required
         />
       </label>
-      {!app && !text && (
+      {!app && !doc && !text && (
         <p className="ideas">
           {IDEAS.map((idea) => (
             <button key={idea} type="button" className="link" onClick={() => setText(idea)}>
@@ -164,6 +174,8 @@ export function Composer(props: { app?: MiniApp; onDone?: () => void } & Refresh
           <p className="soft">
             It is tested on your real entries. If anything fails, the computer goes back.
           </p>
+        ) : doc && !doc.example ? (
+          <p className="soft">Claude reads this document. Visitors never see the app.</p>
         ) : (
           <label>
             <input type="checkbox" checked={shown} onChange={(e) => setShown(e.target.checked)} />
@@ -175,6 +187,44 @@ export function Composer(props: { app?: MiniApp; onDone?: () => void } & Refresh
         </button>
       </div>
     </form>
+  )
+}
+
+/** On the front page: programs Claude wrote here, and the record of how that went. */
+export function WrittenHere({ state }: { state: State }) {
+  const [open, setOpen] = useState<Build | null>(null)
+  const apps = state.computer?.apps ?? []
+  const builds = state.builds
+    .filter((b) => b.state === 'done' && apps.some((a) => a.slug === b.slug))
+    .slice(0, 3)
+  if (!builds.length) return null
+  return (
+    <section className="written">
+      <h2>Written here by Claude</h2>
+      <ul>
+        {builds.map((b) => (
+          <li key={b.id}>
+            <button className="link" onClick={() => setOpen(b)}>
+              {b.name}
+            </button>
+            <span>
+              {b.tries.length === 1
+                ? 'Worked the first time'
+                : `Worked on try ${b.tries.length}. ${
+                    b.tries.length === 2 ? 'One failure' : 'Two failures'
+                  } rewound`}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {open && (
+        <BuildDialog
+          build={open}
+          local={state.computer?.mode === 'local'}
+          onClose={() => setOpen(null)}
+        />
+      )}
+    </section>
   )
 }
 

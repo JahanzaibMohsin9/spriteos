@@ -120,6 +120,7 @@ export interface Build {
   slug: string | null
   name: string | null
   change: boolean
+  document: string | null
   public: boolean
   state: 'planning' | 'writing' | 'testing' | 'rewinding' | 'done' | 'failed'
   started: number
