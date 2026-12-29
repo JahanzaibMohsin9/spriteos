@@ -502,14 +502,14 @@ def test_the_same_thing_again_and_again_is_one_line_of_activity(make):
 FOUND = [
     {"who": "Harborview", "facts": [{"kind": "rise", "percent": 7.9},
                                     {"kind": "date", "label": "Notice deadline", "due": "2027-01-22"}]},
-    {"who": "CloudPeak", "facts": [{"kind": "injection", "count": 1}]},
+    {"who": "CloudPeak Inc", "facts": [{"kind": "injection", "count": 1}]},
     {"who": "Harborview", "facts": [{"kind": "date", "label": "Later", "due": "2027-02-01"}]}]
 
 
 def test_what_is_read_aloud_sounds_like_a_person():
     assert briefing(FOUND) == (
         "3 documents need a look. The most urgent: Harborview: up 7.9 percent, notice deadline "
-        "22 January. CloudPeak: it had a hidden instruction in it, which was ignored.")
+        "22 January. CloudPeak: with a hidden instruction, ignored.")
     assert briefing(FOUND[:1]).startswith("One document needs a look. Harborview:")
     assert "Nothing" in briefing([])
 

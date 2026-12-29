@@ -23,7 +23,7 @@ from .config import Settings
 from .daily import Daily
 from .machine import Machine, RuntimeFailed
 from .saves import SaveError, make_saves
-from .voice import briefing
+from .voice import Voice, briefing
 from .writer import Claude, Lent, WriterError
 
 log = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ def create_app(settings: Settings | None = None,
     sign_ins, questions = Limiter(8, 300), Limiter(12, 60)
     all_questions, demos = Limiter(40, 60), Limiter(settings.demo_per_day, 86_400)
     plays = Limiter(PLAYS_PER_HOUR, 3600)
-    voices, spoken = Limiter(VOICES_PER_DAY, 86_400), {}  # what was said, by its text
+    voices, voice = Limiter(VOICES_PER_DAY, 86_400), Voice(settings.data / "voice")
     ticks, all_ticks, looks = Limiter(20, 60), Limiter(60, 60), Limiter(30, 60)
 
     @asynccontextmanager
@@ -199,16 +199,14 @@ def create_app(settings: Settings | None = None,
 
     @app.post("/api/speak")
     async def speak(request: Request, who: Who) -> Response:
-        """Read the most urgent things this caller can see aloud. The same words are only bought once."""
+        """Read the most urgent things this caller can see aloud. The same words are only made once."""
         text = briefing((await machine.look(who)).get("findings") or [])
-        if text not in spoken:
+        audio = voice.known(text)
+        if audio is None:
             may_use_voice(who, request)
             said = await machine.ask("POST", "/speak", {"text": text}, role=who)
-            while len(spoken) >= 8:
-                spoken.pop(next(iter(spoken)))
-            spoken[text] = base64.b64decode(said["audio_base64"]), said["content_type"]
-        audio, content_type = spoken[text]
-        return Response(audio, media_type=content_type)
+            audio = voice.keep(text, base64.b64decode(said["audio_base64"]))
+        return Response(audio, media_type="audio/mpeg")
 
     @app.get("/api/apps/{slug}/source")
     async def app_source(slug: str, who: Who) -> dict:
