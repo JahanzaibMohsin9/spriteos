@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, type Misfit, type Rewind } from './api'
 import { seconds } from './format'
 import { Dialog, Problem, useAction } from './ui'
@@ -6,7 +6,8 @@ import { Dialog, Problem, useAction } from './ui'
 type Outcome = { error: string | null; rewind: Rewind }
 
 /** Programs written to misbehave. They run for real, and get no special treatment. */
-export function Misfits({ local }: { local: boolean }) {
+export function Misfits({ local, jump }: { local: boolean; jump: boolean }) {
+  const section = useRef<HTMLElement>(null)
   const [misfits, setMisfits] = useState<Misfit[]>([])
   const [running, setRunning] = useState<string | null>(null)
   const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({})
@@ -15,6 +16,9 @@ export function Misfits({ local }: { local: boolean }) {
   useEffect(() => {
     api<Misfit[]>('GET', '/misfits').then(setMisfits, () => setMisfits([]))
   }, [])
+  useEffect(() => {
+    if (jump && misfits.length) section.current?.scrollIntoView()
+  }, [jump, misfits.length])
   const place = local ? 'home folder' : 'whole Sprite'
   async function letLoose(id: string) {
     setRunning(id)
@@ -26,7 +30,7 @@ export function Misfits({ local }: { local: boolean }) {
   }
   if (!misfits.length) return null
   return (
-    <section className="misfits">
+    <section className="misfits" ref={section}>
       <h2>Let a bad app loose</h2>
       <p className="soft">
         Claude’s apps run here before anybody has read them. These were written to misbehave, and

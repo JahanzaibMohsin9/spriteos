@@ -220,7 +220,8 @@ function NewApp({ onClose, refresh }: { onClose: () => void } & Refresh) {
   )
 }
 
-export function Apps({ state, refresh }: { state: State } & Refresh) {
+export function Apps(props: { state: State; part: string } & Refresh) {
+  const { state, part, refresh } = props
   const [adding, setAdding] = useState(false)
   const owner = state.role === 'owner'
   const written = (slug: string) => state.builds.some((b) => b.slug === slug && b.state === 'done')
@@ -278,7 +279,7 @@ export function Apps({ state, refresh }: { state: State } & Refresh) {
         </div>
       )}
       {state.computer && state.demo.phase !== 'broken' && (
-        <Misfits local={state.computer.mode === 'local'} />
+        <Misfits local={state.computer.mode === 'local'} jump={part === 'bad'} />
       )}
       {adding && <NewApp onClose={() => setAdding(false)} refresh={refresh} />}
     </main>

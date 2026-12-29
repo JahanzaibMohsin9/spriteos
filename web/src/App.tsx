@@ -186,7 +186,7 @@ export default function App() {
       ) : page === 'documents' ? (
         <Documents state={state} id={id} refresh={refresh} />
       ) : page === 'apps' ? (
-        <Apps state={state} refresh={refresh} />
+        <Apps part={id} state={state} refresh={refresh} />
       ) : page === 'connections' ? (
         <Connections state={state} />
       ) : (

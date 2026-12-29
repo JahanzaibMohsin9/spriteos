@@ -177,8 +177,8 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
           <p>
             It reads paperwork, spots deadlines and price rises, and runs small apps
             {state.builds.length > 0 && ' written by Claude'}, all on one Fly.io Sprite. Press Break
-            it and choose a disaster. The damage is real, and the whole computer comes back in
-            seconds.
+            it and choose a disaster, or <a href="#/apps/bad">let a bad app loose</a>. The damage is
+            real, and the whole computer comes back in seconds.
           </p>
           <Record state={state} />
         </div>
