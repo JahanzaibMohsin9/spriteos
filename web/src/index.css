@@ -541,7 +541,7 @@ input[type='radio'] {
   border-radius: var(--radius);
   background: var(--surface);
 }
-.app h2 {
+.app > header h2 {
   color: var(--muted);
   font-size: 1rem;
   font-weight: 560;
@@ -679,6 +679,13 @@ td.path {
   max-width: 22rem;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+th:last-child,
+td:last-child {
+  padding-right: 0;
+}
+td.service {
+  text-transform: capitalize;
 }
 tr[data-bad] td {
   color: var(--red);

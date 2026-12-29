@@ -91,7 +91,7 @@ export function Connections({ state }: { state: State }) {
                   {computer.calls.map((c, i) => (
                     <tr key={c.at + i} data-bad={(c.status ?? 599) >= 400 || undefined}>
                       <td>{clock(c.at)}</td>
-                      <td>{c.service}</td>
+                      <td className="service">{c.service}</td>
                       <td>{c.purpose}</td>
                       <td className="path">
                         {c.method} {c.path}

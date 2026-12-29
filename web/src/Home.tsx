@@ -35,7 +35,12 @@ function Item({ finding }: { finding: Finding }) {
   )
 }
 
-const TRY = ['When is the lease notice deadline?', 'How long do I have to return the gifts?']
+const RETURNS = 'How long do I have to return the gifts?'
+const TRY = {
+  local: [RETURNS, 'When is the lease notice deadline?'],
+  // Shares no word with the invoice it finds, which only a search by meaning can do.
+  sprite: [RETURNS, 'Why did my online backup get more expensive?'],
+}
 
 function Ask({ state }: { state: State }) {
   const [text, setText] = useState('')
@@ -50,6 +55,11 @@ function Ask({ state }: { state: State }) {
     event.preventDefault()
     void ask(text)
   }
+  const known = (id: string) =>
+    state.computer?.findings
+      .find((f) => f.document_id === id)
+      ?.facts.map(sentence)
+      .join(' ')
   const examples = state.computer?.documents.some((d) => d.example)
   return (
     <section className="ask">
@@ -72,7 +82,7 @@ function Ask({ state }: { state: State }) {
       <Problem>{error}</Problem>
       {!answer && examples && (
         <p className="tries">
-          {TRY.map((t) => (
+          {TRY[state.computer?.mode ?? 'local'].map((t) => (
             <button key={t} className="link" disabled={busy} onClick={() => ask(t)}>
               {t}
             </button>
@@ -84,7 +94,7 @@ function Ask({ state }: { state: State }) {
           {answer.matches.length === 0 && <p>Nothing in your documents matches that.</p>}
           {answer.matches.slice(0, 3).map((m) => (
             <a key={m.document_id} href={`#/documents/${m.document_id}`}>
-              <span>{m.line}</span>
+              <span>{m.line || known(m.document_id) || title(m.document)}</span>
               <small>{title(m.document)}</small>
             </a>
           ))}

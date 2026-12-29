@@ -167,13 +167,19 @@ async def ask(question: Question, role: Role) -> dict:
     """The closest documents, each with the line that fits the question best."""
     mine = role == "owner"
     found = await runtime.memory.recall(question.text, private=mine)
+    # Measured on the examples with Pinecone: the right document scores 0.36 to 0.44, the next one
+    # less than half of that, and a question about something else 0.10 at most.
+    best_score = max((m["score"] for m in found), default=0)
+    found = [m for m in found if m["score"] >= max(0.15, best_score * 0.6)]
     docs = {d.id: d for d in await runtime.list() if mine or d.example}
     asked, matches = words(question.text), []
     for match in found:
         if doc := docs.get(match["document_id"]):
             lines = [line.strip() for line in doc.text.splitlines() if line.strip()]
             best = max(lines, key=lambda line: len(asked & words(line)), default="")
-            matches.append({"document_id": doc.id, "document": doc.name, "line": best,
+            shares_a_word = bool(asked & words(best))  # it can match by meaning alone
+            matches.append({"document_id": doc.id, "document": doc.name,
+                            "line": best if shares_a_word else "",
                             "score": round(match["score"], 3), "example": doc.example})
     return {"matches": matches, "searched_with": "pinecone" if settings.is_sprite else "words"}
 

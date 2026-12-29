@@ -42,6 +42,14 @@ async def test_searching_before_anything_is_remembered_finds_nothing(on_sprite, 
     assert reply.status_code == 200 and reply.json()["matches"] == []
 
 
+async def test_a_question_about_something_else_finds_nothing(on_sprite, call):
+    on_sprite(Cloud())
+    await call("POST", "/examples")
+    assert (await call("POST", "/ask", {"text": "banana pancake recipe"})).json()["matches"] == []
+    found = (await call("POST", "/ask", {"text": "alpaca grinder cedar"})).json()["matches"]
+    assert [m["document"] for m in found] == ["Holiday gifts receipt.txt"]
+
+
 async def test_saving_the_same_name_replaces_it(on_sprite, call):
     cloud = on_sprite(Cloud())
     first = (await call("POST", "/documents", {"name": "Rent", "text": "one"})).json()
