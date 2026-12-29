@@ -178,10 +178,13 @@ export interface State {
   problem: string | null
   /** A rewind is under way, whoever asked for it. */
   restoring: boolean
+  /** Set here, not by the server: `demo` is newer than `computer`, which is on its way. */
+  stale?: boolean
 }
 
-/** Somebody broke the computer, and it is not back yet. */
-export const isBroken = ({ demo }: State) =>
+/** Somebody broke the computer, and it is not back yet, or not back on this page. */
+export const isBroken = ({ demo, stale }: State) =>
+  stale ||
   demo.phase === 'breaking' || demo.phase === 'broken' || demo.phase === 'rewinding'
 
 export interface Match {

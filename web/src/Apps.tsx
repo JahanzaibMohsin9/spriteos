@@ -265,9 +265,11 @@ export function Apps(props: { state: State; part: string } & Refresh) {
         <p className="empty">
           {!isBroken(state)
             ? 'No apps yet.'
-            : state.demo.report?.kind === 'ransom'
-              ? 'The rogue program encrypted them all.'
-              : 'The rogue program deleted them all.'}
+            : state.demo.phase === 'done'
+              ? 'They are back. One moment.'
+              : state.demo.report?.kind === 'ransom'
+                ? 'The rogue program encrypted them all.'
+                : 'The rogue program deleted them all.'}
         </p>
       ) : (
         <div className="apps">

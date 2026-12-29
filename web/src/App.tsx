@@ -75,7 +75,7 @@ function useComputer() {
   // What a break or rewind just reported, on screen before the next full check comes back.
   const setDemo = useCallback((demo: Demo) => {
     shown.current = ++asked.current
-    setState((old) => old && { ...old, demo })
+    setState((old) => old && { ...old, demo, stale: true })
   }, [])
   return { state, skew, offline, refresh, setDemo }
 }
