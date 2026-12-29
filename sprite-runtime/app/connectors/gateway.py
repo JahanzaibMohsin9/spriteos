@@ -59,11 +59,10 @@ class SpriteGatewayClient:
         return None
 
     def _refresh_live_connections(self) -> dict[str, str]:
-        """Refresh active connector gateway_base_url map via sprite.internal (15s TTL)."""
+        """Refresh active connector gateway_base_url map via sprite.internal (15s TTL when populated)."""
         now = time.monotonic()
-        if now - self._last_refresh_at < 15.0:
+        if self._live_connections and (now - self._last_refresh_at < 15.0):
             return self._live_connections
-        self._last_refresh_at = now
         if not settings.is_sprite_mode:
             return self._live_connections
 
@@ -100,7 +99,9 @@ class SpriteGatewayClient:
                 url = str(conn.get("gateway_base_url", "")).rstrip("/")
                 if prov and url:
                     found[prov] = url
-            self._live_connections = found
+            if found:
+                self._live_connections = found
+                self._last_refresh_at = now
         return self._live_connections
 
     def has_live_connection(self, provider_slug: str) -> bool:
