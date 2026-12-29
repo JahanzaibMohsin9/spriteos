@@ -11,7 +11,10 @@ A personal computer you're allowed to break. It runs on one [Fly.io Sprite](http
    - *Hold it to ransom* encrypts every file, throws the key away and leaves a note.
    - *Change things quietly* moves a deadline, halves a price and teaches the review to keep quiet. Nothing crashes. See if you can find it before the page shows you, line by line.
 4. Press **Rewind**. The Sprite is restored, every file is compared with the save point, and you see how long it took. Your tick is still there. If you walk away, it rewinds by itself.
-5. Pick any mark on the tape to see what has changed since that save point.
+5. On **Apps**, let a bad app loose. These programs are written to misbehave: one asks Box for your documents, one reads what another app keeps, one rewrites the computer, one forgets what you type. Each really runs on the Sprite, and you see what stopped it.
+6. Pick any mark on the tape to see what has changed since that save point.
+
+Only the owner can ask Claude for a new app or a letter, because that uses their Claude plan. Everything else is open to you.
 
 Built for Fly.io Hack-mas 2026.
 
@@ -21,19 +24,19 @@ The owner types something like *"Split a dinner bill. I type 'Sam pasta 18.50' a
 
 1. Claude decides how to test the app, before any code exists.
 2. Claude writes the program.
-3. A save point is made. The program runs on the Sprite, against those tests and some odd input. It must also keep its data between runs and touch no file but its own.
+3. A save point is made. The program runs on the Sprite, against those tests and some odd input. It must also keep its data between runs, stop when that data is damaged instead of starting from nothing, and touch no file but its own.
 4. If anything fails, the Sprite is restored to the save point. Claude gets the real error and tries again, three times at most.
 5. What it learned from a failure goes into Pinecone and is looked up for the next build that resembles it.
 
-Every step is recorded, failures too. **How it was built** on an app shows the record.
+Every step is recorded, failures too. **How it was built** on an app shows the record, and a try that failed can be run again. In a last test, all 12 different requests that Claude answered, from bowling scores to debt payoff, worked on the first try. The tests are there for the one that does not.
 
-Three of the example apps were written this way. Their code and the record of their build are in `control-plane/app/shipped/`. They were built on the author's own computer, and the page says so. A new SpriteOS doesn't take that on trust: it saves itself, runs the same checks on the Sprite, and only then keeps the app. One of them failed twice before it worked.
+Three of the example apps were written this way. Their code and the record of their build are in `control-plane/app/shipped/`. They were built on the author's own computer, and the page says so. A new SpriteOS doesn't take that on trust: it saves itself, runs the same checks on the Sprite, and only then keeps the app.
 
 ## What else it does
 
 - **Drafts a reply.** Claude writes the letter a document calls for, using only what is in it. You edit it and it is saved to Box. Nothing is ever sent. The example reply is Claude's, unedited.
 - **Reads PDFs**, in a program locked in like the apps, because a PDF from an email is somebody else's file.
-- **Looks after itself.** Once a day a Sprites automation wakes it. It makes a save point, puts the examples in order and reads every document again, then goes back to sleep.
+- **Looks after itself.** Once a day a Sprites automation wakes it. It makes a save point, starts the example apps over and reads every document again, then goes back to sleep.
 - **Brings back one file.** From any save point the owner can restore the whole computer or a single file.
 
 ## What each part does
@@ -46,7 +49,7 @@ Three of the example apps were written this way. Their code and the record of th
 
 **Box** keeps the documents in a `SpriteOS` folder. **Pinecone** embeds them, searches by meaning, and remembers what failed builds taught. Both go through Sprites connectors, so the personal Sprite holds no key for either. Documents live outside the Sprite, so a rewind never loses one.
 
-**Apps are real programs.** Each is one Python file with its data beside it, written by Claude or made from a template. You can read an app's code in the page. On the Sprite each app runs locked in: no network, no view of other programs, and a disk it can only read, except for the apps folder.
+**Apps are real programs.** Each is one Python file with its data beside it, written by Claude or made from a template. You can read an app's code in the page. On the Sprite each app runs locked in a room of its own: no network, no view of other programs or of what other apps keep, and a disk it can only read.
 
 The **Connections** page lists requests that were really sent to Box and Pinecone, with the status that came back. If a service is not connected, the page says so. There is no sample data standing in for a missing service.
 
@@ -65,11 +68,11 @@ Then open <http://localhost:5173>. Local mode needs no accounts: documents are f
 ```bash
 cd sprite-runtime && uv run pytest     # apps, disasters, PDFs, Box and Pinecone against strict fakes
 cd control-plane && uv run pytest      # sign-in, limits, save points, automatic rewind, app builder
-python scripts/judge_verify.py         # all three disasters and rewinds, from the outside
+python scripts/judge_verify.py         # disasters, bad apps and rewinds, from the outside
 python scripts/judge_verify.py https://spriteos-control-cap6l.sprites.app
 ```
 
-`sprite-runtime/tests/lock_on_sprite.py` runs eight hostile apps against the lock on a real Sprite. One tries the connectors, one tries to rewrite the runtime, one never ends.
+`sprite-runtime/tests/lock_on_sprite.py` runs nine hostile apps against the lock on a real Sprite. One tries the connectors, one tries to rewrite the runtime, one never ends.
 
 ## Deploy it
 

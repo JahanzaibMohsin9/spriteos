@@ -8,7 +8,7 @@ The Fly token, the key that signs requests, and the owner's sign-in live on the 
 
 ## Who can do what
 
-- **Visitors** see only what is marked as an example. They can search the examples, tick things off in the example apps, see what changed since a save point, run the break and rewind demo, and run a failed try of a public build again. Nothing else. Of files that are not examples they learn only how many changed, never their names. The list of requests to Box hides which file each one was about.
+- **Visitors** see only what is marked as an example. They can search the examples, tick things off in the example apps, see what changed since a save point, run the break and rewind demo, and run a failed try of a public build or one of the five bad apps in `control-plane/app/misfits.py`. They cannot send a program of their own. Nothing else. Of files that are not examples they learn only how many changed, never their names. The list of requests to Box hides which file each one was about.
 - **The owner** signs in with a key. The server stores only a salted scrypt hash. The session is an HttpOnly, SameSite=Strict cookie that ends when the key changes. Sign-in allows eight tries every five minutes from one address.
 - **The runtime** answers nobody but the control plane, apart from `/health`. Each request carries an Ed25519 signature over its method, path, body, role and time, and goes stale quickly. The runtime holds only the public half.
 - Changes sent from another website are refused.
