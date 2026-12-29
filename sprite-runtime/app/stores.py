@@ -228,8 +228,14 @@ class LocalDocuments:
         return doc
 
 
+_FILLER = frozenset("""about and any are been can did does for from get give had has have her him his how its
+long make many more much not now our out she should some than that the their them then there they
+this too was were what when where which who why will with would you your""".split())
+
+
 def words(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2}
+    """The words that say what a text is about."""
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2} - _FILLER
 
 
 class LocalMemory:

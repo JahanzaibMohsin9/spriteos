@@ -74,25 +74,50 @@ check("Search finds the right document", "gift" in top.get("document", "").lower
       f"{code} {answer['detail']}" if "detail" in answer
       else f"{top.get('line')} (searched with {answer.get('searched_with')})")
 
-code, demo = call("POST", "/demo/break")
-check("The rogue program ran", code == 200, demo.get("detail", ""))
-if code == 200:
+# A visitor's own small change must survive the disasters below.
+ticked = next((a for a in before["apps"] if any(r["can_toggle"] and not r["done"]
+                                                for r in a["rows"])), None)
+if ticked:
+    row = next(i for i, r in enumerate(ticked["rows"]) if r["can_toggle"] and not r["done"])
+    code, _ = call("POST", f"/apps/{ticked['slug']}", {"action": "toggle", "value": str(row)})
+    check("A visitor can tick something off", code == 200, ticked["rows"][row]["text"])
+    before = call("GET", "/state")[1]["computer"]
+
+SEEN = {
+    "wreck": ("the review is broken and every app is gone",
+              lambda now, report: now["review_error"] and not now["apps"]),
+    "ransom": ("every file is encrypted",
+               lambda now, report: sum(c["how"] == "locked" for c in report["changes"]["files"]) > 3
+               and not now["apps"]),
+    "tamper": ("nothing crashed, but a price rise went missing",
+               lambda now, report: all(a["ok"] for a in now["apps"]) and not now["review_error"]
+               and len(now["findings"]) < len(before["findings"])),
+}
+for kind, (what, really) in SEEN.items():
+    code, demo = call("POST", "/demo/break", {"kind": kind})
+    if code == 429 and "seconds" in demo["detail"]:
+        time.sleep(21)
+        code, demo = call("POST", "/demo/break", {"kind": kind})
+    print()
+    if code != 200:
+        check(f"Disaster: {kind}", False, f"{code} {demo.get('detail')}")
+        continue
     report = demo["report"]
+    check(f"Disaster: {kind}", really(call("GET", "/state")[1]["computer"], report), what)
+    check("It is shown line by line", any(c["lines"] for c in report["changes"]["files"]),
+          f"{len(report['changes']['files'])} files")
     if on_sprite:
         check("It found no keys", report["hunted"] and report["keys_found"] == 0,
               "; ".join(p["place"] for p in report["places"]))
-    broken = call("GET", "/state")[1]["computer"]
-    check("The damage is real", bool(broken["review_error"]) and not broken["apps"],
-          broken["review_error"])
     code, demo = call("POST", "/demo/rewind")
     result = demo.get("result", {})
     check("Rewound, and every file matches the save point", bool(result.get("verified")),
           f"{result.get('files')} files in {result.get('total_ms')} ms")
     after = call("GET", "/state")[1]["computer"]
-    check("The apps and the review are back",
-          [a["name"] for a in after["apps"]] == [a["name"] for a in before["apps"]]
-          and after["findings"] == before["findings"])
-    check("The documents were never touched", after["documents"] == before["documents"])
+    check("Everything is back, ticks and documents too",
+          all(after[part] == before[part] for part in ("apps", "findings", "documents")))
+    code, changed = call("GET", f"/saves/{demo['save']}/changes")
+    check("Nothing differs from the save point", changed == {"files": [], "hidden": 0}, code)
 
 print(f"\n{f'{failed} failed' if failed else 'Everything passed'}")
 sys.exit(bool(failed))

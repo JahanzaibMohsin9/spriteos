@@ -223,3 +223,9 @@ async def test_the_owners_own_letters_are_not_searched_for_deadlines(call):
     text = "New rent: $90\nDeadline: 2027-02-01"
     await call("POST", "/documents", {"name": "Reply to Rent", "text": text})
     assert (await call("GET", "/state")).json()["findings"] == []
+
+
+async def test_filler_words_do_not_decide_a_search(call):
+    await call("POST", "/examples")
+    found = (await call("POST", "/ask", {"text": "How long do I have to return the gifts?"})).json()
+    assert found["matches"][0]["document"] == "Holiday gifts receipt.txt"

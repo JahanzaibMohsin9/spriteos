@@ -36,10 +36,16 @@ send() {  # sprite, archive, folder
   retry flyctl sprites exec -o "$ORG" -s "$1" --no-stdin --no-port-forward \
     --file "$2:/tmp/deploy.tgz" -- bash -c "$install" install "$3"
 }
+# The personal Sprite goes first, so the control plane's check after an update meets the new code.
+send "$PERSONAL" "$work/runtime.tgz" "$RUNTIME_DIR"
+retry restart "$PERSONAL"
 send "$CONTROL" "$work/control.tgz" "$CONTROL_DIR"
 retry flyctl sprites exec -o "$ORG" -s "$CONTROL" --no-stdin --no-port-forward -- bash -c \
   "printf '#!/bin/bash\ncd $CONTROL_DIR && exec .venv/bin/python -m app.owner\n' > $CONTROL_DIR/set-owner-key"
 retry restart "$CONTROL"
-send "$PERSONAL" "$work/runtime.tgz" "$RUNTIME_DIR"
-retry restart "$PERSONAL"
+# Once a day the control Sprite is woken, and it does the rest itself: see app/daily.py.
+retry flyctl sprites exec -o "$ORG" -s "$CONTROL" --no-stdin --no-port-forward -- bash -c \
+  'set -- daily --cron "0 6 * * *" --wake --timeout 300 --after sleep_if_woken
+   sprite-env automation get daily >/dev/null 2>&1 && how=update || how=create
+   sprite-env automation "$how" "$@"'
 echo "Deployed. Check it with: python scripts/judge_verify.py https://<the control Sprite's address>"
