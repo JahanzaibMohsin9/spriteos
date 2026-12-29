@@ -57,8 +57,9 @@ The **Connections** page lists requests that were really sent to Box and Pinecon
 
 You need [uv](https://docs.astral.sh/uv/) and Node 22 or newer.
 
-```powershell
-.\scripts\start_local.ps1
+```bash
+bash scripts/start_local.sh       # macOS, Linux
+.\scripts\start_local.ps1         # Windows
 ```
 
 Then open <http://localhost:5173>. Local mode needs no accounts: documents are files, search matches words, and a save point is a copy of a folder. If [Claude Code](https://code.claude.com) is installed and signed in, it builds apps here too. The page says when you are in local mode. The rogue program does not hunt for keys there, because that would be your own computer.
