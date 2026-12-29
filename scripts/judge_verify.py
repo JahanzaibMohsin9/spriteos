@@ -53,10 +53,18 @@ if on_sprite:
           all(s["state"] == "connected" for s in before["services"]))
     codes = [call("POST", "/examples")[0], call("POST", "/saves")[0],
              call("POST", "/apps", {"name": "x", "kind": "habits"})[0],
-             call("POST", "/documents", {"name": "x", "text": "x"})[0]]
-    check("Visitors cannot change anything", codes == [401] * 4, codes)
+             call("POST", "/documents", {"name": "x", "text": "x"})[0],
+             call("POST", "/builds", {"request": "Count the glasses of water I drink"})[0]]
+    check("Visitors cannot change anything", codes == [401] * 5, codes)
     check("Visitors only see examples",
           all(x["example"] for x in before["documents"] + before["apps"]))
+check("Every app runs", all(a["ok"] for a in before["apps"]),
+      ", ".join(f"{a['name']}: {a['headline']}" for a in before["apps"]))
+for build in state["builds"]:
+    if build["state"] == "done":
+        tries = len(build["tries"])
+        check(f"Claude's {build['name']} passed its tests", not build["tries"][-1]["error"],
+              f"try {tries}" + (f", after {tries - 1} rewound" if tries > 1 else ""))
 check("The review found deadlines or price rises", len(before["findings"]) > 0,
       f"{len(before['findings'])} documents")
 

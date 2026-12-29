@@ -135,6 +135,17 @@ async def test_an_app_from_a_private_document_is_never_shown_to_visitors(site, d
     assert next(b for p, b in seen if p == "/builds")["example"] is public
 
 
+async def test_visitors_never_see_a_lesson_from_a_private_build(site):
+    builder = site("good")[-1]
+    build = {"state": "done", "learned": None, "lessons": []}
+    builds = [build | {"public": True, "lessons": ["open", "private"]},
+              build | {"public": True, "learned": "open"},
+              build | {"public": False, "learned": "private"}]
+    builder._builds = builds
+    assert [b["lessons"] for b in builder.seen_by(owner=False)] == [["open"], []]
+    assert builder.seen_by(owner=True) == builds
+
+
 async def test_who_may_build_and_when(site):
     client, _, claude, _, _ = site(WriterError("Claude did not answer: limit reached"))
     body = {"request": "Count my glasses of water"}

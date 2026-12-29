@@ -52,7 +52,12 @@ class Builder:
             self._task.cancel()
 
     def seen_by(self, owner: bool) -> list[dict]:
-        return [b for b in self._builds if owner or b["public"]]
+        """Visitors see public builds, and of the lessons used only those a public build taught."""
+        if owner:
+            return self._builds
+        public = [b for b in self._builds if b["public"]]
+        taught = {b["learned"] for b in public}
+        return [b | {"lessons": [x for x in b["lessons"] if x in taught]} for b in public]
 
     @property
     def busy(self) -> bool:

@@ -150,8 +150,9 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
         <div className="lead">
           <h1>A personal computer you’re allowed to break</h1>
           <p>
-            It reads paperwork, spots deadlines and price rises, and runs small apps, all on one
-            Fly.io Sprite. Press Break it to let a rogue program wreck it. Then rewind.
+            It reads paperwork, spots deadlines and price rises, and runs small apps
+            {state.builds.length > 0 && ' that Claude writes and tests here'}, all on one Fly.io
+            Sprite. Press Break it to let a rogue program wreck it. Then rewind.
           </p>
         </div>
       ) : (

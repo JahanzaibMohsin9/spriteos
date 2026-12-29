@@ -28,6 +28,10 @@ retry() {  # every step here is safe to repeat, so a dropped connection is not t
   for n in 1 2 3 4 5; do "$@" && return; echo "Trying again ($n)"; sleep 5; done
   return 1
 }
+restart() {  # a sleeping Sprite refuses a restart, so wake it first
+  flyctl sprites exec -o "$ORG" -s "$1" --no-stdin --no-port-forward -- true &&
+    flyctl sprites services restart http -o "$ORG" -s "$1"
+}
 send() {  # sprite, archive, folder
   retry flyctl sprites exec -o "$ORG" -s "$1" --no-stdin --no-port-forward \
     --file "$2:/tmp/deploy.tgz" -- bash -c "$install" install "$3"
@@ -35,7 +39,7 @@ send() {  # sprite, archive, folder
 send "$CONTROL" "$work/control.tgz" "$CONTROL_DIR"
 retry flyctl sprites exec -o "$ORG" -s "$CONTROL" --no-stdin --no-port-forward -- bash -c \
   "printf '#!/bin/bash\ncd $CONTROL_DIR && exec .venv/bin/python -m app.owner\n' > $CONTROL_DIR/set-owner-key"
-retry flyctl sprites services restart http -o "$ORG" -s "$CONTROL"
+retry restart "$CONTROL"
 send "$PERSONAL" "$work/runtime.tgz" "$RUNTIME_DIR"
-retry flyctl sprites services restart http -o "$ORG" -s "$PERSONAL"
+retry restart "$PERSONAL"
 echo "Deployed. Check it with: python scripts/judge_verify.py https://<the control Sprite's address>"
