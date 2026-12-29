@@ -8,6 +8,7 @@ It really breaks the computer and rewinds it. Everything it uses is public.
 
 import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -40,6 +41,31 @@ def play(path, body):
         time.sleep(int(reply["detail"].split("Ready in ")[1].split()[0]))
         code, reply = call("POST", path, body)
     return code, reply
+
+
+def at_once(*jobs):
+    """Run several calls at the same moment, like several visitors. Their results, in order."""
+    results = [None] * len(jobs)
+
+    def do(i):
+        results[i] = jobs[i]()
+    threads = [threading.Thread(target=do, args=(i,)) for i in range(len(jobs))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results
+
+
+def watch(seconds):
+    """Somebody else's page: it looks twice a second. The longest wait, and what it was shown."""
+    until, slowest, shown = time.time() + seconds, 0.0, []
+    while time.time() < until:
+        asked = time.time()
+        shown.append(call("GET", "/state")[1])
+        slowest = max(slowest, time.time() - asked)
+        time.sleep(0.5)
+    return slowest, shown
 
 
 def awake():
@@ -100,7 +126,7 @@ if wrong:
           code == 200 and bool(again["error"]), again.get("error") or again.get("detail"))
     check("The rewind after it left no trace",
           code == 200 and again["rewind"]["verified"]
-          and call("GET", "/state")[1]["computer"]["apps"] == before["apps"],
+          and awake()["computer"]["apps"] == before["apps"],
           f"{again['rewind']['total_ms']} ms" if code == 200 else "")
 
 # Programs written to misbehave. The first two that are offered run for real and must be stopped.
@@ -111,7 +137,7 @@ for misfit in call("GET", "/misfits")[1][:2]:
           ran.get("error") or ran.get("detail") or "nothing stopped it")
     check("The rewind after it left no trace",
           code == 200 and ran["rewind"]["verified"]
-          and call("GET", "/state")[1]["computer"]["apps"] == before["apps"],
+          and awake()["computer"]["apps"] == before["apps"],
           f"{ran['rewind']['total_ms']} ms" if code == 200 else "")
 
 SEEN = {
@@ -134,14 +160,27 @@ for kind, (what, really) in SEEN.items():
     check(f"Disaster: {kind}", really(call("GET", "/state")[1]["computer"], report), what)
     check("It is shown line by line", any(c["lines"] for c in report["changes"]["files"]),
           f"{len(report['changes']['files'])} files")
+    check("Nobody can break it twice", call("POST", "/demo/break", {"kind": kind})[0] == 409)
     if on_sprite:
         check("It found no keys", report["hunted"] and report["keys_found"] == 0,
               "; ".join(p["place"] for p in report["places"]))
-    code, demo = call("POST", "/demo/rewind")
+    if kind == "wreck":  # two people press Rewind while a third one watches
+        (code, demo), (_, same), (slowest, shown) = at_once(
+            lambda: call("POST", "/demo/rewind"), lambda: call("POST", "/demo/rewind"),
+            lambda: watch(5))
+        check("Two visitors who rewind at once get the same rewind",
+              demo.get("result") == same.get("result"))
+        # The computer is seen broken or whole, never one of them under the other's name.
+        honest = all(bool(s["computer"]["review_error"]) == (s["demo"]["phase"] == "broken")
+                     for s in shown if s["computer"] and s["demo"]["phase"] in ("broken", "done"))
+        check("Somebody watching never waits long or sees a mix", honest and slowest < 10,
+              f"longest wait {slowest:.1f} s")
+    else:
+        code, demo = call("POST", "/demo/rewind")
     result = demo.get("result", {})
     check("Rewound, and every file matches the save point", bool(result.get("verified")),
           f"{result.get('files')} files in {result.get('total_ms')} ms")
-    after = call("GET", "/state")[1]["computer"]
+    after = awake()["computer"]
     check("Everything is back, ticks and documents too",
           all(after[part] == before[part] for part in ("apps", "findings", "documents")))
     code, changed = call("GET", f"/saves/{demo['save']}/changes")
@@ -149,7 +188,7 @@ for kind, (what, really) in SEEN.items():
 
 if ticked:  # leave it as it was found
     call("POST", f"/apps/{ticked['slug']}", {"action": "toggle", "value": str(row)})
-calls = call("GET", "/state")[1]["computer"]["calls"]
+calls = awake()["computer"]["calls"]
 if on_sprite:
     print()
     check("The requests sent to Box and Pinecone are still listed after the rewinds",
