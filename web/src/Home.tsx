@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { api, type Answer, type Finding, type State } from './api'
+import { api, isBroken, type Answer, type Finding, type State } from './api'
 import { WrittenHere } from './Builds'
 import { clockOf, dayOf, daysUntil, longDay, plural, seconds, sentence, shortDate, title } from './format'
 import { Example, Problem, useAction } from './ui'
@@ -163,12 +163,12 @@ function Record({ state }: { state: State }) {
 }
 
 export function Home({ state, refresh }: { state: State; refresh: () => Promise<void> }) {
-  const { role, computer, demo } = state
+  const { role, computer } = state
   const findings = computer?.findings ?? []
   const apps = computer?.apps ?? []
   const nothing =
     !apps.length && !computer?.documents.length && !computer?.documents_loading
-  const broken = demo.phase === 'broken'
+  const broken = isBroken(state)
   return (
     <main className="home">
       {role === 'visitor' ? (
@@ -244,7 +244,7 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
               {apps.length === 0 &&
                 (broken ? (
                   <div className="broken-part">
-                    <b>The apps are gone</b>
+                    <b>{state.demo.report?.kind === 'ransom' ? 'The apps are locked' : 'The apps are gone'}</b>
                   </div>
                 ) : (
                   <p className="soft">No apps yet.</p>

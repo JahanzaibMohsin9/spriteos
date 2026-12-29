@@ -180,6 +180,10 @@ export interface State {
   restoring: boolean
 }
 
+/** Somebody broke the computer, and it is not back yet. */
+export const isBroken = ({ demo }: State) =>
+  demo.phase === 'breaking' || demo.phase === 'broken' || demo.phase === 'rewinding'
+
 export interface Match {
   document_id: string
   document: string

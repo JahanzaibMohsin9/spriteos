@@ -31,7 +31,7 @@ export const clockOf = (at: number) => clock(new Date(at * 1000).toISOString())
 export const money = (value: number) =>
   `$${value.toLocaleString('en-US', { minimumFractionDigits: 2 })}`.replace(/\.00$/, '')
 
-export const seconds = (ms: number) => `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`
+export const seconds = (ms: number) => `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}\u00a0s`
 
 export const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`

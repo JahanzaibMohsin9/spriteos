@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, type Build, type Kind, type MiniApp, type State } from './api'
+import { api, isBroken, type Build, type Kind, type MiniApp, type State } from './api'
 import { BuildDialog, Composer, CurrentBuild, isBusy } from './Builds'
 import { Misfits } from './Misfits'
 import { Dialog, Example, Problem, useAction } from './ui'
@@ -263,7 +263,11 @@ export function Apps(props: { state: State; part: string } & Refresh) {
       <CurrentBuild state={state} />
       {apps.length === 0 ? (
         <p className="empty">
-          {state.demo.phase === 'broken' ? 'The rogue program deleted them all.' : 'No apps yet.'}
+          {!isBroken(state)
+            ? 'No apps yet.'
+            : state.demo.report?.kind === 'ransom'
+              ? 'The rogue program encrypted them all.'
+              : 'The rogue program deleted them all.'}
         </p>
       ) : (
         <div className="apps">
@@ -281,7 +285,7 @@ export function Apps(props: { state: State; part: string } & Refresh) {
       {state.computer && (
         <Misfits
           local={state.computer.mode === 'local'}
-          broken={['breaking', 'broken', 'rewinding'].includes(state.demo.phase)}
+          broken={isBroken(state)}
           jump={part === 'bad'}
         />
       )}
