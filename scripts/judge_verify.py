@@ -71,7 +71,9 @@ def watch(seconds):
 def awake():
     for _ in range(30):
         _, state = call("GET", "/state")
-        if state["computer"] and state["demo"]["phase"] in ("idle", "done"):
+        # The documents come from Box again after a rewind, which can take a moment longer.
+        if (state["computer"] and state["demo"]["phase"] in ("idle", "done")
+                and not state["computer"]["documents_loading"]):
             return state
         time.sleep(2)
     sys.exit("The computer did not become ready.")
@@ -180,9 +182,12 @@ for kind, (what, really) in SEEN.items():
     result = demo.get("result", {})
     check("Rewound, and every file matches the save point", bool(result.get("verified")),
           f"{result.get('files')} files in {result.get('total_ms')} ms")
+    since = time.time()
     after = awake()["computer"]
-    check("Everything is back, ticks and documents too",
-          all(after[part] == before[part] for part in ("apps", "findings", "documents")))
+    differs = [part for part in ("apps", "findings", "documents") if after[part] != before[part]]
+    check("Everything is back, ticks and documents too", not differs,
+          f"not the same: {', '.join(differs)} {after['documents_error'] or ''}" if differs
+          else f"on the page {time.time() - since:.1f} s later")
     code, changed = call("GET", f"/saves/{demo['save']}/changes")
     check("Nothing differs from the save point", changed == {"files": [], "hidden": 0}, code)
 

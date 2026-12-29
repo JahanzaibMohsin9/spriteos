@@ -72,6 +72,10 @@ class Runtime:
             raise self._problem  # it failed last time too, so say so instead of "loading"
         return self._listed
 
+    async def warm_up(self) -> None:
+        if settings.is_sprite:
+            await asyncio.gather(self.list(), self.memory.warm_up(), return_exceptions=True)
+
     async def add(self, name: str, text: str, example: bool) -> Document:
         doc = await self.documents.save(name, text, example)
         self._listed_at = float("-inf")
@@ -98,11 +102,10 @@ runtime = Runtime()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     home.prepare()
-    warming = (asyncio.create_task(runtime.memory.warm_up())
-               if isinstance(runtime.memory, PineconeMemory) else None)
+    # A rewind starts this program again. Fetch what the page is about to ask for right away.
+    warming = asyncio.create_task(runtime.warm_up())
     yield
-    if warming:
-        warming.cancel()
+    warming.cancel()
     await runtime.gateway.aclose()
 
 
