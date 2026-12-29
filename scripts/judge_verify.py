@@ -103,6 +103,17 @@ if wrong:
           and call("GET", "/state")[1]["computer"]["apps"] == before["apps"],
           f"{again['rewind']['total_ms']} ms" if code == 200 else "")
 
+# Programs written to misbehave. The first two that are offered run for real and must be stopped.
+for misfit in call("GET", "/misfits")[1][:2]:
+    code, ran = play(f"/misfits/{misfit['id']}", {})
+    print()
+    check(f"An app that misbehaves is caught: {misfit['name']}", code == 200 and bool(ran["error"]),
+          ran.get("error") or ran.get("detail") or "nothing stopped it")
+    check("The rewind after it left no trace",
+          code == 200 and ran["rewind"]["verified"]
+          and call("GET", "/state")[1]["computer"]["apps"] == before["apps"],
+          f"{ran['rewind']['total_ms']} ms" if code == 200 else "")
+
 SEEN = {
     "wreck": ("the review is broken and every app is gone",
               lambda now, report: now["review_error"] and not now["apps"]),
@@ -136,6 +147,8 @@ for kind, (what, really) in SEEN.items():
     code, changed = call("GET", f"/saves/{demo['save']}/changes")
     check("Nothing differs from the save point", changed == {"files": [], "hidden": 0}, code)
 
+if ticked:  # leave it as it was found
+    call("POST", f"/apps/{ticked['slug']}", {"action": "toggle", "value": str(row)})
 calls = call("GET", "/state")[1]["computer"]["calls"]
 if on_sprite:
     print()

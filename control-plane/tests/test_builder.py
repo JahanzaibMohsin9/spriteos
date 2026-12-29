@@ -235,10 +235,10 @@ async def test_claude_gets_no_tools_and_none_of_our_secrets(monkeypatch):
 
 @pytest.fixture
 def shipped(tmp_path, monkeypatch):
-    def put(code):
+    def put(code, build_id="1"):
         folder = tmp_path / "shipped"
         folder.mkdir(exist_ok=True)
-        build = {"id": "1", "name": "Water", "slug": "water", "state": "done", "public": False,
+        build = {"id": build_id, "name": "Water", "slug": "water", "state": "done", "public": False,
                  "checks": PLAN["checks"], "lessons": [], "learned": None, "started": 1.0}
         (folder / "1-water.json").write_text(json.dumps(
             {"build": build, "entries": ["2 glasses"], "code": code, "failed": ["bad one"]}))
@@ -276,6 +276,25 @@ async def test_a_shipped_app_cut_short_is_not_installed_twice(site, shipped, mon
     await builder.install_shipped()
     assert ("owner", "DELETE", "/apps/water") in computer.requests
     assert len((await client.get("/api/state")).json()["builds"]) == 1
+
+
+async def test_a_newer_shipped_build_replaces_the_older_one(site, shipped):
+    shipped("good")
+    client, computer, _, _, builder = site()
+    code = computer.home / "apps" / "water.py"
+    await builder.install_shipped()
+    shipped("good two", "2")
+    await builder.install_shipped()
+    assert code.read_text() == "good two"
+    assert [b["id"] for b in (await client.get("/api/state")).json()["builds"]] == ["2"]
+    code.write_text("the owner's version")
+    shipped("good three", "3")
+    await builder.install_shipped()
+    assert code.read_text() == "the owner's version"
+    code.unlink()  # the owner deleted it
+    shipped("good four", "4")
+    await builder.install_shipped()
+    assert not code.exists()
 
 
 async def test_a_shipped_app_that_fails_here_leaves_nothing_behind(site, shipped):
@@ -380,3 +399,16 @@ async def test_a_reply_is_only_a_draft_and_only_for_the_owner(site):
     assert drafted.json() == {"text": "About Lease: less"}
     assert ("owner", "POST", "/documents") not in computer.requests
     assert (await client.post("/api/documents/9/draft", json={})).status_code == 404
+
+
+async def test_a_program_written_to_misbehave_runs_and_everything_goes_back(site):
+    client, computer, _, seen, _ = site()
+    listed = (await client.get("/api/misfits")).json()
+    assert [m["id"] for m in listed] == ["forgets", "hides"]  # there is no lock in local mode
+    before = {p: p.read_text() for p in computer.home.rglob("*") if p.is_file()}
+    done = (await client.post("/api/misfits/forgets")).json()
+    assert done["rewind"]["verified"]
+    assert [b for p, b in seen if p == "/builds"][-1]["code"] == listed[0]["code"]
+    assert {p: p.read_text() for p in computer.home.rglob("*") if p.is_file()} == before
+    assert (await client.post("/api/misfits/snoops")).status_code == 404
+    assert (await client.post("/api/misfits/nothing")).status_code == 404

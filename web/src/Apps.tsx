@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, type Build, type Kind, type MiniApp, type State } from './api'
 import { BuildDialog, Composer, CurrentBuild, isBusy } from './Builds'
+import { Misfits } from './Misfits'
 import { Dialog, Example, Problem, useAction } from './ui'
 
 type Refresh = { refresh: () => Promise<void> }
@@ -275,6 +276,9 @@ export function Apps({ state, refresh }: { state: State } & Refresh) {
             />
           ))}
         </div>
+      )}
+      {state.computer && state.demo.phase !== 'broken' && (
+        <Misfits local={state.computer.mode === 'local'} />
       )}
       {adding && <NewApp onClose={() => setAdding(false)} refresh={refresh} />}
     </main>

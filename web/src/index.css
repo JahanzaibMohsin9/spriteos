@@ -780,6 +780,60 @@ main > .composer textarea {
   background: var(--bg);
   font-size: 1.125rem;
 }
+.misfits {
+  margin-top: 56px;
+}
+.misfits > .soft {
+  max-width: 40rem;
+  margin-top: 8px;
+}
+.misfits ul {
+  margin-top: 20px;
+  border-bottom: 1px solid var(--rule);
+}
+.misfits li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 24px;
+  align-items: center;
+  padding: 16px 0;
+  border-top: 1px solid var(--rule);
+}
+.misfits .who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+}
+.misfits .who b {
+  flex-basis: 100%;
+  font-size: 1.0625rem;
+}
+.misfits .who span {
+  color: var(--muted);
+}
+.misfits .outcome {
+  grid-column: 1 / -1;
+}
+.misfits .outcome > :first-child {
+  margin-top: 12px;
+}
+.misfits .outcome > b {
+  display: block;
+  color: var(--red);
+}
+.misfits .outcome[data-caught='true'] > b {
+  color: var(--green);
+}
+.misfits .outcome code {
+  display: block;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
 .ideas {
   display: flex;
   flex-direction: column;

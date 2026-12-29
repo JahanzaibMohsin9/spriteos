@@ -298,11 +298,11 @@ class Machine:
             step("rewinding", save_id)
             return result, await self._rewind(save_id)
 
-    async def rehearse(self, body: dict) -> dict:
-        """Try a program that is known to fail once more, for real, and go back whatever happens."""
+    async def rehearse(self, body: dict, what: str = "Ran a failed program again") -> dict:
+        """Try a program that is known to be bad, for real, and go back whatever happens."""
         async with self._lock:
             self._must_be_whole()
-            save_id = await self._save_or_reuse("Before a failed program ran again")
+            save_id = await self._save_or_reuse("Before trying a bad program")
             self._rehearsing.write_text(json.dumps({"save": save_id}), "utf-8")
             try:
                 try:
@@ -316,7 +316,7 @@ class Machine:
                 raise
             self._rehearsing.unlink(missing_ok=True)
             self.last_play = time.time()
-        self.note("Ran a failed program again and went back", save=save_id, ms=rewind["total_ms"])
+        self.note(f"{what} and went back", save=save_id, ms=rewind["total_ms"])
         return {"error": result.get("error"), "rewind": rewind}
 
     def _put_right(self, save_id: str, after_s: float) -> None:

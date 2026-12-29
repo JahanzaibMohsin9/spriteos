@@ -74,6 +74,12 @@ export interface Changed {
 
 export type Disaster = 'wreck' | 'ransom' | 'tamper'
 
+export interface Misfit {
+  id: string
+  name: string
+  about: string
+  code: string
+}
 export interface Report {
   kind?: Disaster
   changes?: { files: Changed[]; hidden: number }

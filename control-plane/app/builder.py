@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import secrets
@@ -10,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Protocol
 
+from . import misfits
 from .machine import Machine, RuntimeFailed
 from .saves import SaveError
 from .writer import WriterError
@@ -27,6 +29,10 @@ class Writer(Protocol):
     async def write(self, request: str, given: dict, plan: dict, lessons: list[str],
                     failures: list[dict]) -> dict: ...
     async def reply(self, document: dict, wish: str) -> dict: ...
+
+
+def _digest(code: str) -> str:
+    return hashlib.sha256(code.encode()).hexdigest()
 
 
 class Builder:
@@ -167,6 +173,16 @@ class Builder:
         self._set(build, "failed", error=f"It still failed after {TRIES} tries. "
                                          "Nothing on the computer has changed.")
 
+    async def let_loose(self, misfit: str, on_sprite: bool) -> dict:
+        """Try a program that was written to misbehave, and go back whatever it did."""
+        if misfit not in {m["id"] for m in misfits.offered(on_sprite)}:
+            raise RuntimeFailed(404, "There is no such program here.")
+        if self.busy:
+            raise RuntimeFailed(409, "Claude is building something right now. Try again later.")
+        return await self._machine.rehearse({
+            "name": "Shopping list", "code": misfits.MISFITS[misfit]["code"],
+            "checks": misfits.CHECKS, "example": True}, "Tried a program written to misbehave")
+
     def _keep_failed(self, build_id: str, codes: list[str]) -> None:
         (self._failed / f"{build_id}.json").write_text(json.dumps(codes), "utf-8")
 
@@ -191,22 +207,20 @@ class Builder:
         """
         done = Machine._read(self._shipped, {})
         for file in sorted(SHIPPED.glob("*.json")):
-            half = done.get(file.stem) if file.stem in done else None
-            if self.busy or (file.stem in done and not (half and half.get("half"))):
-                continue
             item = json.loads(file.read_text("utf-8"))
             build, failed, started = item["build"], item["failed"], time.time()
-            if half:  # the last attempt was cut short, so its app goes before this one comes
-                try:
-                    await self._machine.change("DELETE", f"/apps/{half['slug']}", None)
-                except RuntimeFailed as exc:
-                    if exc.status != 404:
-                        raise
+            known = done.get(file.stem)
+            if self.busy or (known and known.get("build") == build["id"] and not known.get("half")):
+                continue
+            if known and known.get("slug") and not await self._make_room(known):
+                known["build"] = build["id"]  # the owner changed or deleted it, so it stays so
+                self._shipped.write_text(json.dumps(done), "utf-8")
+                continue
             result, _ = await self._machine.try_out(
                 {"name": build["name"], "code": item["code"], "checks": build["checks"],
                  "slug": None, "example": True}, lambda state, save: None)
             if result["ok"]:
-                done[file.stem] = {"slug": result["slug"], "half": True}
+                done[file.stem] = {"slug": result["slug"], "build": build["id"], "half": True}
                 self._shipped.write_text(json.dumps(done), "utf-8")
                 for entry in item["entries"]:
                     await self._machine.change(
@@ -218,20 +232,36 @@ class Builder:
                 self._builds = [build, *self._builds][:_KEEP]
                 self._keep()
                 files = await self._machine.ask("GET", "/files", role="owner")
-                done[file.stem] = {"slug": result["slug"],
+                done[file.stem] = {"slug": result["slug"], "build": build["id"],
+                                   "code": _digest(item["code"]),
                                    "data": files.get(f"apps/{result['slug']}.json")}
                 self._machine.note(f"Tested {build['name']}, an app Claude wrote, and kept it")
             else:
                 log.error("the example app %s failed here: %s", file.stem, result["error"])
-                done[file.stem] = None
+                done[file.stem] = {"build": build["id"]}
             self._shipped.write_text(json.dumps(done), "utf-8")
+
+    async def _make_room(self, known: dict) -> bool:
+        """Take away an older version of a shipped app, or one that was cut short, but only if it is
+        as it came."""
+        app = f"apps/{known['slug']}"
+        files = await self._machine.ask("GET", "/files", role="owner")
+        code = files.get(f"{app}.py")
+        if not known.get("half") and (
+                code is None or _digest(code) != known.get("code", _digest(code))):
+            return False
+        if code is not None:
+            await self._machine.change("DELETE", f"/{app}", None)
+        self._builds = [b for b in self._builds if b["slug"] != known["slug"]]
+        self._keep()
+        return True
 
     async def reset_shipped(self) -> None:
         """Start those apps over with their first entries, unless the owner changed or deleted one."""
         files = await self._machine.ask("GET", "/files", role="owner")
         for name, start in Machine._read(self._shipped, {}).items():
             file = SHIPPED / f"{name}.json"
-            if start and not start.get("half") and file.exists():
+            if start.get("slug") and not start.get("half") and file.exists():
                 app = f"apps/{start['slug']}"
                 same = files.get(f"{app}.py") == json.loads(file.read_text("utf-8"))["code"]
                 if same and files.get(f"{app}.json") != start["data"]:

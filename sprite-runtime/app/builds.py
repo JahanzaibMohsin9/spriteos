@@ -40,7 +40,7 @@ def _squash(text: str) -> str:
 def _on_screen(view: dict) -> str:
     rows = [f"[{'x' if r['done'] else ' '}] {r['text']} {r['value']}" if r["can_toggle"]
             else f"{r['text']} {r['value']}" for r in view["rows"]]
-    return " | ".join([view["headline"], view["note"], *rows])
+    return " | ".join(t.strip() for t in (view["headline"], view["note"], *rows) if t.strip())
 
 
 def _strings(data: object) -> set[str]:

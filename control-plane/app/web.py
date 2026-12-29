@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import changes
+from . import changes, misfits
 from .auth import COOKIE, SESSION_S, Limiter, Sessions, Signer
 from .builder import Builder, Writer
 from .config import Settings
@@ -195,6 +195,17 @@ def create_app(settings: Settings | None = None,
     async def again(build_id: str, body: Again, request: Request, who: Who) -> dict:
         may_play(request, who)
         return await builder.rehearse(build_id, body.attempt, who == "owner")
+
+    on_sprite = settings.mode == "sprite"
+
+    @app.get("/api/misfits")
+    async def list_misfits(who: Who) -> list[dict]:
+        return misfits.offered(on_sprite)
+
+    @app.post("/api/misfits/{misfit}")
+    async def let_loose(misfit: str, request: Request, who: Who) -> dict:
+        may_play(request, who)
+        return await builder.let_loose(misfit, on_sprite)
 
     @app.post("/api/demo/break")
     async def break_it(request: Request, who: Who, body: Disaster | None = None) -> dict:
