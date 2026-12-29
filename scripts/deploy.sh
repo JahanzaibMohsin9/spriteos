@@ -31,8 +31,7 @@ finish='
 printf "#!/bin/bash\ncd $1 && exec .venv/bin/python -m app.owner\n" > set-owner-key
 # Once a day this Sprite is woken, and it does the rest itself: see app/daily.py.
 sprite-env automation get daily >/dev/null 2>&1 && how=update || how=create
-sprite-env automation "$how" daily --cron "0 6 * * *" --wake --timeout 300 \
-  --after sleep_if_woken >/dev/null && echo "It wakes once a day"'
+sprite-env automation "$how" daily --cron "0 6 * * *" --wake >/dev/null && echo "It wakes once a day"'
 
 send() {  # sprite, archive, folder, script. Safe to repeat, so a dropped connection is not the end.
   local n
