@@ -38,8 +38,8 @@ Three of the example apps were written this way. Their code and the record of th
 
 - **Drafts a reply.** Claude writes the letter a document calls for, using only what is in it. You edit it and it is saved to Box. Nothing is ever sent. The example reply is Claude's, unedited.
 - **Reads PDFs**, in a program locked in like the apps, because a PDF from an email is somebody else's file.
-- **Ignores hidden instructions.** Prompt-injection lines embedded inside untrusted invoices or bills are flagged during review and stripped before any document is passed to Claude.
-- **Optional voice (Deepgram).** Connect Deepgram to the personal Sprite and two quiet controls appear automatically with zero keys inside the VM: **Listen** reads your deadlines and price rises aloud (Aura-2), and **Speak** searches your documents by voice (Nova-3).
+- **Spots hidden instructions.** Lines in a document that try to give orders, such as "ignore previous instructions", are flagged on the page and taken out before Claude reads it. That catches the usual wording, not every trick. What protects the computer is that Claude has no tools here and there are no keys to give away.
+- **Optional voice (Deepgram).** Connect Deepgram to the personal Sprite and two buttons appear, still with no key on it: **Listen** reads the most urgent deadlines aloud, and **Speak** searches your documents by voice. Visitors share a daily amount, so they can't use up the owner's credit.
 - **Looks after itself.** Once a day a Sprites automation wakes it. It makes a save point, starts the example apps over and reads every document again, then goes back to sleep.
 - **Brings back one file.** From any save point the owner can restore the whole computer or a single file.
 

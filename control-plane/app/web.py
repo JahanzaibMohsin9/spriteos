@@ -23,10 +23,12 @@ from .config import Settings
 from .daily import Daily
 from .machine import Machine, RuntimeFailed
 from .saves import SaveError, make_saves
+from .voice import briefing
 from .writer import Claude, Lent, WriterError
 
 log = logging.getLogger(__name__)
 PLAYS_PER_HOUR = 20
+VOICES_PER_DAY = 100
 BIGGEST_PDF = 8_000_000  # as base64, so 6 MB
 BIGGEST_AUDIO = 2_500_000  # as base64, so ~1.8 MB short spoken question
 
@@ -44,6 +46,7 @@ def create_app(settings: Settings | None = None,
     sign_ins, questions = Limiter(8, 300), Limiter(12, 60)
     all_questions, demos = Limiter(40, 60), Limiter(settings.demo_per_day, 86_400)
     plays = Limiter(PLAYS_PER_HOUR, 3600)
+    voices, spoken = Limiter(VOICES_PER_DAY, 86_400), {}  # what was said, by its text
     ticks, all_ticks, looks = Limiter(20, 60), Limiter(60, 60), Limiter(30, 60)
 
     @asynccontextmanager
@@ -180,37 +183,32 @@ def create_app(settings: Settings | None = None,
         data: str = Field(min_length=16, max_length=2_400_000)
         content_type: str = Field("audio/webm", max_length=60)
 
+    def may_use_voice(who: str, request: Request) -> None:
+        """Speech costs the owner credit, so visitors share a daily amount of it."""
+        if who == "owner":
+            return
+        if not (questions.allow(address(request)) and all_questions.allow()):
+            raise HTTPException(429, "Too many questions at once. Try again in a minute.")
+        if not voices.allow():
+            raise HTTPException(429, "The voice has said enough for today. Typing still works.")
+
     @app.post("/api/listen")
     async def listen(body: SpokenAudio, request: Request, who: Who) -> dict:
-        if who != "owner" and not (questions.allow(address(request)) and all_questions.allow()):
-            raise HTTPException(429, "Too many voice requests at once. Try again in a minute.")
+        may_use_voice(who, request)
         return await machine.ask("POST", "/listen", body.model_dump(), role=who)
 
     @app.post("/api/speak")
     async def speak(request: Request, who: Who) -> Response:
-        """Read the caller's visible deadlines and price rises aloud via Deepgram Aura-2."""
-        if who != "owner" and not (questions.allow(address(request)) and all_questions.allow()):
-            raise HTTPException(429, "Too many voice requests at once. Try again in a minute.")
-        snap = await machine.look(who)
-        findings = snap.get("findings") or []
-        if not findings:
-            brief = "Nothing in your documents needs a decision right now."
-        else:
-            parts = []
-            for f in findings[:5]:
-                bits = []
-                for fact in f.get("facts", []):
-                    if fact.get("kind") == "rise":
-                        bits.append(f"up {fact['percent']} percent")
-                    elif fact.get("kind") == "date":
-                        bits.append(f"{fact['label']} on {fact['due']}")
-                    elif fact.get("kind") == "injection":
-                        bits.append("contained a hidden instruction that was ignored")
-                parts.append(f"{f.get('who', 'Document')}: {', '.join(bits)}.")
-            brief = f"You have {len(findings)} documents to review. " + " ".join(parts)
-        said = await machine.ask("POST", "/speak", {"text": brief[:1100]}, role=who)
-        audio = base64.b64decode(said["audio_base64"])
-        return Response(content=audio, media_type=said.get("content_type", "audio/mpeg"))
+        """Read the most urgent things this caller can see aloud. The same words are only bought once."""
+        text = briefing((await machine.look(who)).get("findings") or [])
+        if text not in spoken:
+            may_use_voice(who, request)
+            said = await machine.ask("POST", "/speak", {"text": text}, role=who)
+            while len(spoken) >= 8:
+                spoken.pop(next(iter(spoken)))
+            spoken[text] = base64.b64decode(said["audio_base64"]), said["content_type"]
+        audio, content_type = spoken[text]
+        return Response(audio, media_type=content_type)
 
     @app.get("/api/apps/{slug}/source")
     async def app_source(slug: str, who: Who) -> dict:

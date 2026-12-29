@@ -291,7 +291,7 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
       ) : (
         <div className="desk">
           <section className="needs">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+            <div className="with-voice">
               <h2>Deadlines and price rises</h2>
               {deepgram && !broken && findings.length > 0 && (
                 <button

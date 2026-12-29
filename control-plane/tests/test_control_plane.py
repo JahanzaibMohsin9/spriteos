@@ -8,8 +8,10 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+import app.web
 from app.auth import Sessions, Signer
 from app.config import Settings
+from app.voice import briefing
 from app.web import create_app
 from app.saves import Asleep, SaveError, SpriteSaves
 
@@ -495,3 +497,45 @@ def test_the_same_thing_again_and_again_is_one_line_of_activity(make):
         machine.note(what)
     assert [(e["what"], e.get("times")) for e in machine.activity()] == [
         ("a", None), ("b", 3), ("a", None)]
+
+
+FOUND = [
+    {"who": "Harborview", "facts": [{"kind": "rise", "percent": 7.9},
+                                    {"kind": "date", "label": "Notice deadline", "due": "2027-01-22"}]},
+    {"who": "CloudPeak", "facts": [{"kind": "injection", "count": 1}]},
+    {"who": "Harborview", "facts": [{"kind": "date", "label": "Later", "due": "2027-02-01"}]}]
+
+
+def test_what_is_read_aloud_sounds_like_a_person():
+    assert briefing(FOUND) == (
+        "3 documents need a look. The most urgent: Harborview: up 7.9 percent, notice deadline "
+        "22 January. CloudPeak: it had a hidden instruction in it, which was ignored.")
+    assert briefing(FOUND[:1]).startswith("One document needs a look. Harborview:")
+    assert "Nothing" in briefing([])
+
+
+async def test_the_same_words_are_bought_once_and_visitors_share_a_daily_amount(make, monkeypatch):
+    monkeypatch.setattr(app.web, "VOICES_PER_DAY", 2)
+    client, computer, machine = make()
+    bought, findings, real = [], list(FOUND), computer.handle
+
+    def handle(request):
+        if request.url.path == "/speak":
+            bought.append(json.loads(request.content)["text"])
+            return httpx.Response(200, json={
+                "audio_base64": base64.b64encode(b"mp3").decode(), "content_type": "audio/mpeg"})
+        if request.url.path == "/state":
+            return httpx.Response(200, json={"findings": list(findings)})
+        return real(request)
+    machine._http._transport = httpx.MockTransport(handle)
+    for _ in range(3):
+        said = await client.post("/api/speak")
+        assert said.content == b"mp3" and said.headers["content-type"] == "audio/mpeg"
+    assert len(bought) == 1
+    for left in (2, 1):
+        del findings[left:]
+        machine._turned()
+        said = await client.post("/api/speak")
+    assert said.status_code == 429 and "enough for today" in said.text and len(bought) == 2
+    await signed_in(client)
+    assert (await client.post("/api/speak")).status_code == 200

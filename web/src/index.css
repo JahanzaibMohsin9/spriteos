@@ -348,6 +348,20 @@ input[type='radio'] {
 .side h2 {
   margin-bottom: 14px;
 }
+.with-voice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.with-voice h2 {
+  margin: 0;
+}
+.with-voice .quiet {
+  min-height: 32px;
+  margin-block: -5px;
+}
 .needs li {
   border-top: 1px solid var(--rule);
 }
