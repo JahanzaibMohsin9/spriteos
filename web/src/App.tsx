@@ -75,7 +75,7 @@ function useComputer() {
   // What a break or rewind just reported, on screen before the next full check comes back.
   const setDemo = useCallback((demo: Demo) => {
     shown.current = ++asked.current
-    setState((old) => old && { ...old, demo, stale: true })
+    setState((old) => old && { ...old, demo, restoring: false, stale: true })
   }, [])
   return { state, skew, offline, refresh, setDemo }
 }
@@ -139,6 +139,8 @@ export default function App() {
   const { run } = useAction()
 
   const phase = state?.demo.phase
+  // What is on the page is from before the rewind, so it is faded until the computer has answered.
+  const outdated = state?.stale || state?.restoring || phase === 'rewinding'
   const [mood, words] = offline
     ? ['off', 'No connection']
     : phase === 'broken' || phase === 'breaking'
@@ -151,7 +153,7 @@ export default function App() {
 
   return (
     <>
-      <header className="top">
+      <header className="top" data-old={outdated || undefined}>
         <a className="brand" href="#/">
           <img src="/icon.svg" alt="" width="26" height="26" />
           SpriteOS

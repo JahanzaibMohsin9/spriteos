@@ -182,6 +182,10 @@ nav a[aria-current] {
 main {
   flex: 1;
   padding-block: 36px 64px;
+  transition: opacity 0.2s;
+}
+.top[data-old] + main {
+  opacity: 0.4;
 }
 
 /* Controls */
