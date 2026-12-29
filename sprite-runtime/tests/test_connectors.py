@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 import pytest
 
@@ -94,6 +96,51 @@ async def test_a_failing_service_is_reported_with_its_real_status(on_sprite, cal
     assert saved.status_code == 502 and "503" in saved.json()["detail"]
     calls = (await call("GET", "/state")).json()["calls"]
     assert calls and all(c["status"] == 503 for c in calls if c["service"] == "box")
+
+
+async def test_one_passing_failure_is_retried_and_still_logged(on_sprite, call):
+    cloud = on_sprite(Cloud())
+    await call("POST", "/examples")
+    cloud.hiccups["pinecone"] = 1
+    asked = await call("POST", "/ask", {"text": "alpaca grinder cedar"})
+    assert asked.status_code == 200 and asked.json()["matches"]
+    calls = (await call("GET", "/state")).json()["calls"]
+    assert [c["status"] for c in calls if c["service"] == "pinecone"][:3] == [200, 200, 502]
+
+
+async def test_a_slow_box_does_not_hold_up_the_page(on_sprite, call, monkeypatch):
+    on_sprite(Cloud())
+    await call("POST", "/examples")
+    monkeypatch.setattr(main, "_PATIENCE_S", 0.05)
+    runtime, answer = main.runtime, asyncio.Event()
+    runtime._listed, runtime._listed_at, real = None, float("-inf"), runtime.documents.list
+
+    async def slow():
+        await answer.wait()
+        return await real()
+    monkeypatch.setattr(runtime.documents, "list", slow)
+    state = (await call("GET", "/state")).json()
+    assert state["documents_loading"] and len(state["apps"]) == 3 and not state["documents_error"]
+    answer.set()
+    await runtime.list()
+    state = (await call("GET", "/state")).json()
+    assert not state["documents_loading"] and len(state["findings"]) == 4
+
+
+async def test_a_box_upload_is_never_sent_twice(on_sprite, call):
+    cloud = on_sprite(Cloud())
+    await call("POST", "/documents", {"name": "First", "text": "x"})
+    real = cloud.box
+    uploads = []
+
+    def box(request, path):
+        if path.startswith("/upload"):
+            uploads.append(path)
+            return httpx.Response(502)
+        return real(request, path)
+    cloud.box = box
+    assert (await call("POST", "/documents", {"name": "Second", "text": "y"})).status_code == 502
+    assert len(uploads) == 1
 
 
 async def test_local_mode_records_no_service_calls(call):

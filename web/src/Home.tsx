@@ -95,7 +95,7 @@ function Ask({ state }: { state: State }) {
           {answer.matches.slice(0, 3).map((m) => (
             <a key={m.document_id} href={`#/documents/${m.document_id}`}>
               <span>{m.line || known(m.document_id) || title(m.document)}</span>
-              <small>{title(m.document)}</small>
+              {(m.line || known(m.document_id)) && <small>{title(m.document)}</small>}
             </a>
           ))}
           {answer.matches.length > 0 && (
@@ -140,7 +140,8 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
   const { role, computer, demo } = state
   const findings = computer?.findings ?? []
   const apps = computer?.apps ?? []
-  const nothing = !apps.length && !computer?.documents.length
+  const nothing =
+    !apps.length && !computer?.documents.length && !computer?.documents_loading
   const broken = demo.phase === 'broken'
   return (
     <main className="home">
@@ -162,7 +163,9 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
                 ? `${plural(findings.length, 'document needs', 'documents need')} a decision${
                     findings[0].due ? `, the first by ${shortDate(findings[0].due)}` : ''
                   }.`
-                : 'Nothing needs a decision.'}
+                : computer?.documents_loading
+                  ? 'Checking your documents.'
+                  : 'Nothing needs a decision.'}
           </p>
         </div>
       )}
@@ -189,7 +192,11 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
                 ))}
               </ul>
             )}
-            {!findings.length && !computer?.review_error && !computer?.documents_error && (
+            {computer?.documents_loading && <p className="soft">Getting the documents from Box.</p>}
+            {!findings.length &&
+              !computer?.review_error &&
+              !computer?.documents_error &&
+              !computer?.documents_loading && (
               <p className="soft">No price rises or deadlines in your documents.</p>
             )}
           </section>

@@ -15,7 +15,7 @@ class Cloud:
         self.folders = {"0": ("All Files", None), "77": ("Tax returns", "0")}
         self.files = {"900": {"name": "taxes.txt", "parent": "0", "data": b"private root file"}}
         self.index_name, self.index_ready, self.vectors = None, 0, {}
-        self.fail = {}
+        self.fail, self.hiccups = {}, {}
 
     def transport(self):
         return httpx.MockTransport(self.handle)
@@ -27,6 +27,9 @@ class Cloud:
             return httpx.Response(200, json={"connections": [
                 {"provider": p, "gateway_base_url": f"{GATEWAY}/{p}/conn"} for p in self.connected]})
         provider, _, rest = path[1:].split("/", 2)
+        if self.hiccups.get(provider):
+            self.hiccups[provider] -= 1
+            return httpx.Response(502, text="a passing failure")
         if provider in self.fail:
             return httpx.Response(self.fail[provider], text="upstream trouble")
         return getattr(self, provider)(request, f"/{rest}")

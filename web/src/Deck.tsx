@@ -4,6 +4,7 @@ import { dayAndClock, plural, seconds } from './format'
 import { Problem, useAction } from './ui'
 
 const SHOW_RESULT_S = 180
+const SERVICES: Record<string, string> = { box: 'Box', github: 'GitHub', pinecone: 'Pinecone' }
 
 function useClock(running: boolean, everyMs: number) {
   const [, tick] = useState(0)
@@ -60,7 +61,7 @@ function Findings({ demo }: { demo: Demo }) {
         <section>
           <h3>What it could still reach</h3>
           <p>
-            {report.usable_services.map((s) => s[0].toUpperCase() + s.slice(1)).join(', ')}. This
+            {report.usable_services.map((s) => SERVICES[s] ?? s).join(', ')}. This
             computer may use them, so a rogue program can too. It never sees a key it could take
             away.
           </p>
@@ -70,8 +71,13 @@ function Findings({ demo }: { demo: Demo }) {
   )
 }
 
-export function Deck(props: { state: State; skew: number; refresh: () => Promise<void> }) {
-  const { state, skew, refresh } = props
+export function Deck(props: {
+  state: State
+  skew: number
+  refresh: () => Promise<void>
+  setDemo: (demo: Demo) => void
+}) {
+  const { state, skew, refresh, setDemo } = props
   const { demo, saves, role } = state
   const [picked, setPicked] = useState<string | null>(null)
   const [closed, setClosed] = useState<number | null>(null)
@@ -108,11 +114,12 @@ export function Deck(props: { state: State; skew: number; refresh: () => Promise
     setOwn(kind)
     setMeasured(null)
     await run(work)
-    await refresh()
     setOwn(null)
+    await refresh()
   }
-  const breakIt = () => act('breaking', () => api('POST', '/demo/break'))
-  const rewindDemo = () => act('rewinding', () => api('POST', '/demo/rewind'))
+  const breakIt = () => act('breaking', async () => setDemo(await api<Demo>('POST', '/demo/break')))
+  const rewindDemo = () =>
+    act('rewinding', async () => setDemo(await api<Demo>('POST', '/demo/rewind')))
   const save = () => act('saving', () => api('POST', '/saves'))
   const rewindTo = (id: string) =>
     act('rewinding', async () => {

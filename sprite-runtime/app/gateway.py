@@ -6,6 +6,7 @@ holds a key. `calls` lists requests that were really sent, with the status that 
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import deque
 from datetime import UTC, datetime
@@ -15,6 +16,11 @@ import httpx
 
 GATEWAY = "http://sprite.internal/v1/gateway"
 _LISTING_TTL_S = 15
+_PASSING = (502, 503, 504)
+_RETRY_AFTER_S = 0.4
+# Seen live: right after a Sprite is restored, the first request can hang for 15 seconds and then
+# answer or fail, while a normal one takes under a second. So the first try is given up early.
+_FIRST_TRY_S = 3
 
 
 class ConnectorError(RuntimeError):
@@ -38,12 +44,17 @@ class Gateway:
     async def connected(self) -> dict[str, str]:
         """The services this Sprite can use right now, as provider -> gateway address."""
         if time.monotonic() - self._listed_at >= _LISTING_TTL_S:
-            try:
-                reply = await self._http.get(f"{GATEWAY}/list", timeout=8)
-                reply.raise_for_status()
-                listing = reply.json()["connections"]
-            except (httpx.HTTPError, ValueError, KeyError) as exc:
-                raise ConnectorError(f"the connector gateway did not answer: {exc!r}") from exc
+            for attempt in (1, 2):
+                try:
+                    reply = await self._http.get(f"{GATEWAY}/list", timeout=_FIRST_TRY_S)
+                    reply.raise_for_status()
+                    listing = reply.json()["connections"]
+                    break
+                except (httpx.HTTPError, ValueError, KeyError) as exc:
+                    if attempt == 2:
+                        raise ConnectorError(
+                            f"the connector gateway did not answer: {exc!r}") from exc
+                    await asyncio.sleep(_RETRY_AFTER_S)
             self._bases = {
                 c["provider"]: c["gateway_base_url"].rstrip("/") for c in listing
                 if c.get("gateway_base_url", "").startswith(f"{GATEWAY}/")
@@ -56,7 +67,37 @@ class Gateway:
         self, provider: str, method: str, path: str, *, purpose: str,
         ok: tuple[int, ...] = (200, 201), **kwargs: Any,
     ) -> httpx.Response:
-        """Send one request. Any status outside `ok` is an error."""
+        """Send one request. Any status outside `ok` is an error.
+
+        A passing failure is tried once more, but only where doing it twice changes nothing:
+        reads, and everything sent to Pinecone. A Box upload is never repeated.
+        """
+        repeatable = method == "GET" or provider == "pinecone"
+        first = {"timeout": _FIRST_TRY_S} if repeatable else {}
+        try:
+            reply = await self._send(provider, method, path, purpose, **first, **kwargs)
+            if not (repeatable and reply.status_code in _PASSING):
+                return self._checked(provider, reply, ok)
+        except httpx.HTTPError as exc:
+            if not repeatable:
+                raise ConnectorError(f"{provider} did not answer: {exc!r}") from exc
+        await asyncio.sleep(_RETRY_AFTER_S)
+        try:
+            reply = await self._send(provider, method, path, purpose, **kwargs)
+        except httpx.HTTPError as exc:
+            raise ConnectorError(f"{provider} did not answer: {exc!r}") from exc
+        return self._checked(provider, reply, ok)
+
+    @staticmethod
+    def _checked(provider: str, reply: httpx.Response, ok: tuple[int, ...]) -> httpx.Response:
+        if reply.status_code not in ok:
+            raise ConnectorError(f"{provider} answered {reply.status_code}: {reply.text[:300]}")
+        return reply
+
+    async def _send(
+        self, provider: str, method: str, path: str, purpose: str, **kwargs: Any,
+    ) -> httpx.Response:
+        """One real request, and one entry in `calls`."""
         base = (await self.connected()).get(provider)
         if base is None:
             raise NotConnected(f"{provider} is not connected to this Sprite")
@@ -64,14 +105,10 @@ class Gateway:
         try:
             reply = await self._http.request(method, base + path, **kwargs)
             status = reply.status_code
-        except httpx.HTTPError as exc:
-            raise ConnectorError(f"{provider} did not answer: {exc!r}") from exc
+            return reply
         finally:
             self.calls.appendleft({
                 "at": datetime.now(UTC).isoformat(), "service": provider, "method": method,
                 "path": path.split("?")[0], "purpose": purpose, "status": status,
                 "ms": round((time.perf_counter() - started) * 1000),
             })
-        if status not in ok:
-            raise ConnectorError(f"{provider} answered {status}: {reply.text[:300]}")
-        return reply

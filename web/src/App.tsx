@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, type State } from './api'
+import { api, type Demo, type State } from './api'
 import { Apps } from './Apps'
 import { Connections } from './Connections'
 import { Deck } from './Deck'
@@ -38,7 +38,7 @@ function useComputer() {
   }, [])
 
   const phase = state?.demo.phase ?? 'idle'
-  const busy = !state?.computer || !!state.problem || ['breaking', 'broken', 'rewinding'].includes(phase)
+  const busy = !state?.computer || !!state.problem || state.computer.documents_loading || ['breaking', 'broken', 'rewinding'].includes(phase)
   useEffect(() => {
     void refresh()
     const timer = setInterval(
@@ -59,7 +59,9 @@ function useComputer() {
       events.forEach((e) => document.removeEventListener(e, used))
     }
   }, [busy, refresh])
-  return { state, skew, offline, refresh }
+  // What a break or rewind just reported, on screen before the next full check comes back.
+  const setDemo = useCallback((demo: Demo) => setState((old) => old && { ...old, demo }), [])
+  return { state, skew, offline, refresh, setDemo }
 }
 
 function useRoute() {
@@ -115,7 +117,7 @@ function SignIn({ onClose, refresh }: { onClose: () => void; refresh: () => Prom
 }
 
 export default function App() {
-  const { state, skew, offline, refresh } = useComputer()
+  const { state, skew, offline, refresh, setDemo } = useComputer()
   const [page, id = ''] = useRoute()
   const [signingIn, setSigningIn] = useState(false)
   const { run } = useAction()
@@ -185,7 +187,7 @@ export default function App() {
         <Home state={state} refresh={refresh} />
       )}
 
-      {state && <Deck state={state} skew={skew} refresh={refresh} />}
+      {state && <Deck state={state} skew={skew} refresh={refresh} setDemo={setDemo} />}
       {signingIn && <SignIn onClose={() => setSigningIn(false)} refresh={refresh} />}
     </>
   )

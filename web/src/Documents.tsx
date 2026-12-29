@@ -85,7 +85,8 @@ export function Documents(props: { state: State; id: string; refresh: () => Prom
         </p>
       </div>
       <Problem>{computer?.documents_error}</Problem>
-      {documents.length === 0 && !computer?.documents_error && (
+      {computer?.documents_loading && <p className="empty">Getting the documents from Box.</p>}
+      {documents.length === 0 && !computer?.documents_error && !computer?.documents_loading && (
         <p className="empty">No documents yet.</p>
       )}
       {reading && (

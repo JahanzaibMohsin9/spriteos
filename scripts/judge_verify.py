@@ -63,7 +63,8 @@ check("The review found deadlines or price rises", len(before["findings"]) > 0,
 code, answer = call("POST", "/ask", {"text": "How long do I have to return the gifts?"})
 top = answer.get("matches", [{}])[0] if answer.get("matches") else {}
 check("Search finds the right document", "gift" in top.get("document", "").lower(),
-      f"{top.get('line')} (searched with {answer.get('searched_with')})")
+      f"{code} {answer['detail']}" if "detail" in answer
+      else f"{top.get('line')} (searched with {answer.get('searched_with')})")
 
 code, demo = call("POST", "/demo/break")
 check("The rogue program ran", code == 200, demo.get("detail", ""))

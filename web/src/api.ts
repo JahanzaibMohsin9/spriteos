@@ -89,6 +89,7 @@ export interface Computer {
   apps: MiniApp[]
   documents: Doc[]
   documents_error: string | null
+  documents_loading: boolean
   findings: Finding[]
   review_error: string | null
 }

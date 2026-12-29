@@ -29,6 +29,7 @@ from .stores import (
 )
 
 _DOCUMENTS_TTL_S = 120  # saving a document refreshes it at once
+_PATIENCE_S = 2  # how long the page waits for a service before showing everything else
 Role = Annotated[str, Depends(caller)]
 Owner = Annotated[str, Depends(owner)]
 
@@ -42,16 +43,33 @@ class Runtime:
         else:
             self.documents = LocalDocuments(settings.local_store / "documents")
             self.memory = LocalMemory(self.documents)
-        self._listed: list[Document] = []
+        self._listed: list[Document] | None = None
         self._listed_at = float("-inf")
-        self._lock = asyncio.Lock()
+        self._listing: asyncio.Task | None = None
+        self._problem: ConnectorError | None = None
 
-    async def list(self) -> list[Document]:
-        async with self._lock:
-            if time.monotonic() - self._listed_at > _DOCUMENTS_TTL_S:
-                self._listed = await self.documents.list()
-                self._listed_at = time.monotonic()
+    async def _list(self) -> list[Document]:
+        try:
+            self._listed = await self.documents.list()
+        except ConnectorError as exc:
+            self._problem = exc
+            raise
+        self._problem, self._listed_at = None, time.monotonic()
+        return self._listed
+
+    async def list(self, patience_s: float | None = None) -> list[Document] | None:
+        """The documents. With `patience_s`, the last known ones (or None) if it takes longer;
+        the request carries on, so a later call gets the answer."""
+        if self._listed is not None and time.monotonic() - self._listed_at < _DOCUMENTS_TTL_S:
             return self._listed
+        if self._listing is None or self._listing.done():
+            self._listing = asyncio.create_task(self._list())
+        done, _ = await asyncio.wait({self._listing}, timeout=patience_s)
+        if done:
+            return self._listing.result()
+        if self._listed is None and self._problem:
+            raise self._problem  # it failed last time too, so say so instead of "loading"
+        return self._listed
 
     async def add(self, name: str, text: str, example: bool) -> Document:
         doc = await self.documents.save(name, text, example)
@@ -65,8 +83,8 @@ class Runtime:
         if not settings.is_sprite:
             return [{"id": k, "name": n, "use": u, "state": "local"} for k, (n, u) in uses.items()]
         try:
-            connected = await self.gateway.connected()
-        except ConnectorError:
+            connected = await asyncio.wait_for(self.gateway.connected(), _PATIENCE_S)
+        except (ConnectorError, TimeoutError):
             return [{"id": k, "name": n, "use": u, "state": "unknown"} for k, (n, u) in uses.items()]
         return [{"id": k, "name": n, "use": u,
                  "state": "connected" if k in connected else "missing"}
@@ -118,18 +136,20 @@ async def state(role: Role) -> dict:
     mine = role == "owner"
 
     async def documents() -> dict:
+        nothing = {"documents": [], "documents_error": None, "documents_loading": False,
+                   "findings": [], "review_error": None}
         try:
-            docs = [d for d in await runtime.list() if mine or d.example]
+            listed = await runtime.list(_PATIENCE_S)
         except ConnectorError as exc:
-            return {"documents": [], "documents_error": str(exc), "findings": [],
-                    "review_error": None}
+            return nothing | {"documents_error": str(exc)}
+        if listed is None:
+            return nothing | {"documents_loading": True}
+        docs = [d for d in listed if mine or d.example]
         plain = [asdict(d) for d in docs]
         try:
-            return {"documents": plain, "documents_error": None,
-                    "findings": await home.review(plain), "review_error": None}
+            return nothing | {"documents": plain, "findings": await home.review(plain)}
         except home.ProgramError as exc:
-            return {"documents": plain, "documents_error": None, "findings": [],
-                    "review_error": str(exc)}
+            return nothing | {"documents": plain, "review_error": str(exc)}
 
     docs, apps, services = await asyncio.gather(documents(), home.list_apps(), runtime.services())
     shown = [a for a in apps if mine or a["example"]]
