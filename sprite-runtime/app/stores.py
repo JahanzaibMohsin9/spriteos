@@ -45,6 +45,8 @@ class Documents(Protocol):
 class Memory(Protocol):
     async def remember(self, doc: Document) -> None: ...
     async def recall(self, query: str, private: bool) -> list[dict]: ...
+    async def learn(self, lesson: str, about: str) -> None: ...
+    async def lessons(self, about: str) -> list[str]: ...
 
 
 class BoxDocuments:
@@ -182,6 +184,29 @@ class PineconeMemory:
         return [{"document_id": m["metadata"]["document_id"], "score": m["score"]}
                 for m in reply.json()["matches"]]
 
+    # What went wrong while building apps, and what fixed it. Kept apart from the documents.
+
+    async def learn(self, lesson: str, about: str) -> None:
+        if not await self._exists():
+            await self._create_index()
+        await self._gateway.request(
+            "pinecone", "POST", f"/indexes/{self._index}/vectors/upsert",
+            purpose="remember a lesson", headers=_PINECONE,
+            json={"namespace": "lessons", "vectors": [{
+                "id": hashlib.sha256(lesson.encode()).hexdigest()[:24],
+                "values": await self._embed(f"{about}\n{lesson}", "passage"),
+                "metadata": {"lesson": lesson},
+            }]})
+
+    async def lessons(self, about: str) -> list[str]:
+        if not await self._exists():
+            return []
+        reply = await self._gateway.request(
+            "pinecone", "POST", f"/indexes/{self._index}/query", purpose="look up lessons",
+            headers=_PINECONE, json={"namespace": "lessons", "topK": 3, "includeMetadata": True,
+                                     "vector": await self._embed(about, "query")})
+        return [m["metadata"]["lesson"] for m in reply.json()["matches"]]
+
 
 class LocalDocuments:
     def __init__(self, folder: Path) -> None:
@@ -210,8 +235,8 @@ def words(text: str) -> set[str]:
 class LocalMemory:
     """Word matching, for development without Pinecone. The page says which one is in use."""
 
-    def __init__(self, documents: LocalDocuments) -> None:
-        self._documents = documents
+    def __init__(self, documents: LocalDocuments, folder: Path) -> None:
+        self._documents, self._lessons = documents, folder / "lessons.json"
 
     async def remember(self, doc: Document) -> None:
         pass
@@ -224,3 +249,17 @@ class LocalMemory:
             for d in await self._documents.list() if private or d.example
         ]
         return sorted((s for s in scored if s["score"] > 0), key=lambda s: -s["score"])[:4]
+
+    def _known(self) -> list[dict]:
+        return json.loads(self._lessons.read_text("utf-8")) if self._lessons.exists() else []
+
+    async def learn(self, lesson: str, about: str) -> None:
+        known = [k for k in self._known() if k["lesson"] != lesson]
+        self._lessons.parent.mkdir(parents=True, exist_ok=True)
+        self._lessons.write_text(json.dumps([*known, {"lesson": lesson, "about": about}]), "utf-8")
+
+    async def lessons(self, about: str) -> list[str]:
+        asked = words(about)
+        ranked = sorted(self._known(),
+                        key=lambda k: -len(asked & words(f"{k['about']} {k['lesson']}")))
+        return [k["lesson"] for k in ranked[:3]]

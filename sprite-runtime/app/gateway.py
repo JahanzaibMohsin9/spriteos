@@ -33,7 +33,10 @@ class NotConnected(ConnectorError):
 
 class Gateway:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self._http = httpx.AsyncClient(timeout=30, transport=transport)
+        self._http = httpx.AsyncClient(
+            # A connection from before a sleep or a restore is dead, and the first request on it
+            # hangs for 15 seconds. So none is kept.
+            timeout=30, limits=httpx.Limits(max_keepalive_connections=0), transport=transport)
         self._bases: dict[str, str] = {}
         self._listed_at = -_LISTING_TTL_S
         self.calls: deque[dict[str, Any]] = deque(maxlen=60)

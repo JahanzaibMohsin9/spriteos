@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from app.auth import Sessions, Signer
 from app.config import Settings
 from app.web import create_app
-from app.saves import SaveError, SpriteSaves
+from app.saves import Asleep, SaveError, SpriteSaves
 
 
 class Computer:
@@ -230,6 +230,21 @@ async def test_the_owner_can_rewind_to_a_save_point(make):
     assert done["verified"] and (computer.home / "rules.py").read_text() == "fine"
 
 
+async def test_a_sleeping_sprite_is_woken_before_it_is_restored(make, monkeypatch):
+    client, computer, machine = make()
+    real, tries = machine.saves.restore, []
+
+    async def restore(save_id):
+        tries.append(len(computer.requests))
+        if len(tries) == 1:
+            raise Asleep("the Sprite is asleep")
+        await real(save_id)
+    monkeypatch.setattr(machine.saves, "restore", restore)
+    await client.post("/api/demo/break")
+    assert (await client.post("/api/demo/rewind")).json()["phase"] == "done"
+    assert len(tries) == 2 and tries[1] == tries[0] + 1
+
+
 def sprite_saves(*replies):
     queue, seen = list(replies), []
 
@@ -262,9 +277,3 @@ async def test_sprite_save_points_use_the_real_api_and_notice_late_failures():
     with pytest.raises(SaveError, match="without confirming"):
         await saves.restore(made)
     assert [s["id"] for s in await saves.list()] == ["save-2", "save-1"]
-
-
-async def test_staying_awake_holds_the_control_sprite_not_the_personal_one():
-    saves, seen = sprite_saves(httpx.Response(200, json={"keep_awake_until_ms": 1}))
-    await saves.stay_awake(120)
-    assert seen == [("POST", "/v1/sprites/spriteos-control/keep-awake", {"duration_ms": 120000})]

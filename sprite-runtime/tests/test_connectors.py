@@ -3,7 +3,7 @@ import asyncio
 import httpx
 import pytest
 
-from app import main
+from app import home, main
 from app.config import settings
 from app.main import Runtime
 
@@ -14,6 +14,7 @@ from .fakes import Cloud
 def on_sprite(computer, monkeypatch):
     def make(cloud):
         monkeypatch.setattr(settings, "mode", "sprite")
+        monkeypatch.setattr(home, "LOCKED", ())  # needs Linux; test_builds checks it is used
         runtime = Runtime()
         runtime.gateway._http = httpx.AsyncClient(transport=cloud.transport())
         monkeypatch.setattr(main, "runtime", runtime)

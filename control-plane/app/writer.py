@@ -1,0 +1,145 @@
+"""Claude, asked to write small programs. It answers in text and can do nothing else.
+
+This runs Claude Code with every tool switched off, signed in as the owner of this computer, on the
+control Sprite. The personal Sprite, where the program is tried out, never holds that sign-in.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+
+RULES = """\
+You write tiny personal apps for SpriteOS. An app is ONE Python 3 file using only the standard \
+library. It has no network, and it may read and write only its own data file:
+DATA = Path(__file__).with_suffix(".json"), which may not exist yet.
+
+It is started fresh for every action: `app.py` (show), `app.py add TEXT`, `app.py toggle INDEX`, \
+`app.py remove INDEX`. INDEX is the 0-based position in the rows it shows. After any action it \
+saves its data, then prints exactly one JSON object and nothing else:
+{"name": str, "headline": str (the one thing worth knowing, under 60 characters),
+ "note": str (optional), "progress": number 0 to 1 (optional), "alert": bool (optional),
+ "add_hint": str (an example of what to type, such as "Socks $18"),
+ "rows": [{"text": str, "value": str (short, right-aligned, optional), "done": bool (optional),
+           "can_toggle": bool (optional, shows a checkbox), "alert": bool (optional)}]}
+No other keys. Leave optional keys out rather than sending null. All text goes on a page as plain \
+text. Keep it short, warm and concrete, with no emoji.
+
+The owner has one text box, one checkbox per row and one remove button per row, and nothing else. \
+Parse what they type generously. When it makes no sense, call sys.exit with one short sentence that \
+says what to type instead, for bad indexes too. Nothing that is typed may crash it. But never hide \
+trouble with the data file: no empty `except`, and if it exists and cannot be read, let the error \
+escape rather than start again from nothing. Do not catch exceptions around the whole program.
+"""
+
+PLAN = """\
+Here you only plan. Another call writes the program, and it must pass your checks unchanged.
+Give the app a short name (at most 30 characters) and 3 to 5 checks. They run in order on the \
+{state}, each on what the one before left behind. A check is an action, its value, and `shows`: a \
+short piece of text that must then be somewhere in the headline, note or rows. Put only what the \
+request itself settles in `shows`, such as a total or the item's own words, and never your guess at \
+wording, punctuation or units. Use "" when nothing is certain. Test the arithmetic and the parsing \
+the request is really about.
+"""
+
+
+def _shape(**properties) -> dict:
+    return {"type": "object", "properties": properties, "required": list(properties),
+            "additionalProperties": False}
+
+
+_TEXT = {"type": "string"}
+_PLAN = _shape(name=_TEXT, checks={"type": "array", "items": _shape(
+    action={"type": "string", "enum": ["add", "toggle", "remove"]}, value=_TEXT, shows=_TEXT)})
+_CODE = _shape(code=_TEXT)
+_FIX = _shape(code=_TEXT, lesson=_TEXT)
+
+
+class WriterError(RuntimeError):
+    pass
+
+
+class Claude:
+    def __init__(self, model: str, effort: str) -> None:
+        self._model, self._effort = model, effort
+        self._checked: tuple[float, bool] = (float("-inf"), False)
+
+    @staticmethod
+    def _env() -> dict[str, str]:
+        """Without this server's own secrets. That also rules out API keys, which cost money."""
+        return {k: v for k, v in os.environ.items()
+                if not any(word in k.upper() for word in ("TOKEN", "KEY", "SECRET", "PASSWORD"))}
+
+    def _run(self, args: list[str], text: str, seconds: float) -> subprocess.CompletedProcess:
+        program = shutil.which("claude")
+        if not program:
+            raise WriterError("Claude Code is not installed on the control Sprite.")
+        with tempfile.TemporaryDirectory() as empty:
+            return subprocess.run([program, *args], input=text, encoding="utf-8", cwd=empty,
+                                  capture_output=True, timeout=seconds, env=self._env())
+
+    async def ready(self) -> bool:
+        """Is somebody signed in? Asked at most twice a minute."""
+        at, known = self._checked
+        if time.monotonic() - at > 30:
+            try:
+                done = await asyncio.to_thread(self._run, ["auth", "status"], "", 20)
+                known = done.returncode == 0
+            except (WriterError, subprocess.TimeoutExpired, OSError):
+                known = False
+            self._checked = time.monotonic(), known
+        return known
+
+    async def _ask(self, rules: str, request: str, shape: dict) -> dict:
+        args = ["-p", "--safe-mode", "--tools", "", "--strict-mcp-config",
+                "--no-session-persistence", "--model", self._model, "--effort", self._effort,
+                "--system-prompt", rules, "--output-format", "json",
+                "--json-schema", json.dumps(shape)]
+        try:
+            done = await asyncio.to_thread(self._run, args, request, 240)
+        except subprocess.TimeoutExpired as exc:
+            raise WriterError("Claude took longer than four minutes.") from exc
+        try:
+            reply = json.loads(done.stdout)
+        except ValueError:
+            reply = {}
+        answer = reply.get("structured_output")
+        if reply.get("is_error") or not isinstance(answer, dict):
+            why = str(reply.get("result") or done.stderr or "no answer").strip()[:200]
+            raise WriterError(f"Claude did not answer: {why}")
+        return answer
+
+    async def plan(self, request: str, current: dict | None) -> dict:
+        state = "app as it is now, with the owner's data" if current else "new, empty app"
+        return await self._ask(f"{RULES}\n{PLAN.format(state=state)}",
+                               _describe(request, current), _PLAN)
+
+    async def write(self, request: str, current: dict | None, plan: dict, lessons: list[str],
+                    failures: list[dict]) -> dict:
+        parts = [_describe(request, current), f'Name: {plan["name"]}',
+                 f'Checks it must pass, in order:\n{json.dumps(plan["checks"], indent=1)}\n'
+                 "After them it is given odd input, which must not crash it."]
+        if current:
+            parts.append("Keep reading the data file as it is now, and never lose what is in it.")
+        if lessons:
+            parts.append("Learned from earlier builds:\n" + "\n".join(f"- {x}" for x in lessons))
+        for failure in failures:
+            parts.append(f'This program failed:\n{failure["code"]}\n\nWhat happened: '
+                         f'{failure["error"]}')
+        if failures:
+            parts.append("Write the whole corrected program. In `lesson`, give one general sentence "
+                         "that would have prevented the last failure in any app, without naming "
+                         "this one.")
+        return await self._ask(RULES, "\n\n".join(parts), _FIX if failures else _CODE)
+
+
+def _describe(request: str, current: dict | None) -> str:
+    if not current:
+        return f"The owner asks for this app:\n{request}"
+    return (f"The owner asks for this change to an app:\n{request}\n\nThe app now:\n"
+            f'{current["code"]}\n\nWhat it shows now:\n{json.dumps(current["view"])}')

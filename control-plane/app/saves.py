@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import time
@@ -12,11 +13,18 @@ import httpx
 
 from .config import Settings
 
+# A connection that was open when a Sprite went to sleep is dead when it wakes, and the first request
+# on it hangs until it times out. So none is ever kept for later.
+FRESH = httpx.Limits(max_keepalive_connections=0)
 PREFIX = "save-"  # save points made by this version; older ones hold older code
 
 
 class SaveError(RuntimeError):
     pass
+
+
+class Asleep(SaveError):
+    """A Sprite can only be restored while it is running."""
 
 
 def new_id() -> str:
@@ -32,10 +40,9 @@ class Saves(Protocol):
 
 class SpriteSaves:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
-        self._keep_awake = f"{settings.sprites_api}/v1/sprites/{settings.control_name}/keep-awake"
         self._http = httpx.AsyncClient(
             base_url=f"{settings.sprites_api}/v1/sprites/{settings.sprite_name}", timeout=90,
-            transport=transport, headers={
+            limits=FRESH, transport=transport, headers={
                 "Authorization": f"Bearer {settings.sprites_token.get_secret_value()}",
                 "Sprites-Api-Version": settings.sprites_api_version})
 
@@ -53,6 +60,8 @@ class SpriteSaves:
         reply = await self._call("POST", path, body)
         events = [json.loads(line) for line in reply.text.splitlines() if line.strip()]
         for event in events:
+            if event.get("type") == "error" and "sprite_not_running" in json.dumps(event):
+                raise Asleep("the Sprite is asleep")
             if event.get("type") == "error":
                 raise SaveError(f"the Sprites API reported: {event.get('error') or event}")
         return events
@@ -75,11 +84,20 @@ class SpriteSaves:
         if not any(e.get("type") == "restore" for e in events):
             raise SaveError("the restore ended without confirming that it finished")
 
-
     async def stay_awake(self, seconds: float) -> None:
-        """Hold the Sprite this runs on awake. It sleeps when no request is open, and a sleeping
-        Sprite's timers stand still, so a promised rewind would not happen."""
-        await self._call("POST", self._keep_awake, {"duration_ms": round(seconds * 1000)})
+        """Hold the Sprite this runs on awake, or let it go with 0. It sleeps when no request is
+        open, and its timers then stand still, so a promised rewind would not happen.
+        A Sprite may do this for itself. The API token here is not allowed to, which is right."""
+        how = ("--for", f"{round(seconds)}s") if seconds else ("--release",)
+        try:
+            asked = await asyncio.create_subprocess_exec(
+                "/.sprite/bin/sprite-env", "keep-awake", *how,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+            _, problem = await asyncio.wait_for(asked.communicate(), 15)
+        except (OSError, TimeoutError) as exc:
+            raise SaveError(f"could not ask to stay awake: {exc!r}") from exc
+        if asked.returncode != 0:
+            raise SaveError(f"could not stay awake: {problem.decode(errors='replace')[:200]}")
 
 
 class LocalSaves:
@@ -113,7 +131,6 @@ class LocalSaves:
                     raise
                 time.sleep(0.1)
         shutil.copytree(saved, self._home)
-
 
     async def stay_awake(self, seconds: float) -> None:
         pass

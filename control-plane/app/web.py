@@ -15,29 +15,35 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .auth import COOKIE, SESSION_S, Limiter, Sessions, Signer
+from .builder import Builder, Writer
 from .config import Settings
 from .machine import Machine, RuntimeFailed
 from .saves import SaveError, make_saves
+from .writer import Claude
 
 
 def create_app(settings: Settings | None = None,
-               runtime_transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+               runtime_transport: httpx.AsyncBaseTransport | None = None,
+               writer: Writer | None = None) -> FastAPI:
     settings = settings or Settings()
     signer = Signer(settings.data)
     sessions = Sessions(settings.data, settings.owner_key.get_secret_value())
     machine = Machine(settings, signer, make_saves(settings), runtime_transport)
+    builder = Builder(machine, writer or Claude(settings.builder_model, settings.builder_effort))
     sign_ins, questions = Limiter(8, 300), Limiter(12, 60)
     all_questions, demos = Limiter(40, 60), Limiter(settings.demo_per_day, 86_400)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await machine.start()
+        await builder.start()
         yield
+        await builder.aclose()
         await machine.aclose()
 
     app = FastAPI(title="SpriteOS control plane", lifespan=lifespan, docs_url=None,
                   redoc_url=None, openapi_url=None)
-    app.state.machine = machine
+    app.state.machine, app.state.builder = machine, builder
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -118,7 +124,8 @@ def create_app(settings: Settings | None = None,
     @app.get("/api/state")
     async def state(who: Who) -> dict:
         found = {"role": who, "sign_in": sessions.enabled, "demo": machine.demo, "now": time.time(),
-                 "activity": machine.activity(), "computer": None, "saves": [], "problem": None}
+                 "activity": machine.activity(), "builds": builder.seen_by(who == "owner"),
+                 "can_build": who == "owner" and await builder.writer.ready(), "computer": None, "saves": [], "problem": None}
         try:
             found["computer"] = await machine.ask("GET", "/state", role=who)
             found["saves"] = (await machine.list_saves())[:40]
@@ -173,6 +180,15 @@ def create_app(settings: Settings | None = None,
         done = await machine.change("POST", "/examples", None, save_as="Before adding examples")
         machine.note("Added the examples")
         return done
+
+    class NewBuild(BaseModel):
+        request: str = Field(min_length=8, max_length=600)
+        slug: str | None = Field(None, max_length=80, pattern=r"^[a-z0-9-]+$")
+        public: bool = False
+
+    @app.post("/api/builds", dependencies=OwnerOnly)
+    async def build(body: NewBuild) -> dict:
+        return await builder.begin(body.request, body.slug, body.public)
 
     class NewApp(BaseModel):
         name: str = Field(min_length=1, max_length=40)

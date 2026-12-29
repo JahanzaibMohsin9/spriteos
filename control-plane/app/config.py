@@ -17,11 +17,13 @@ class Settings(BaseSettings):
     sprites_api: str = Field("https://api.sprites.dev", alias="SPRITES_API_BASE")
     sprites_api_version: str = Field("2026-12-01", alias="SPRITES_API_VERSION")
     sprites_token: SecretStr = Field(SecretStr(""), alias="SPRITES_CONTROL_TOKEN")
-    # The Sprite this control plane itself runs on, so it can ask to stay awake.
-    control_name: str = Field("spriteos-control", alias="CONTROL_SPRITE_NAME")
     # What the owner types to sign in. `python -m app.owner` stores a hash instead of using this.
     # With neither, a deployed site is view-only for everyone.
     owner_key: SecretStr = Field(SecretStr(""), alias="OWNER_KEY")
+
+    # Claude Code, signed in with the owner's own plan, writes the apps.
+    builder_model: str = Field("opus", alias="BUILDER_MODEL")
+    builder_effort: str = Field("medium", alias="BUILDER_EFFORT")
 
     # Local mode only: the runtime's home folder, copied to make save points.
     local_home: Path = Field(ROOT.parent / "sprite-runtime" / "home", alias="SPRITEOS_HOME")

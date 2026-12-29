@@ -15,17 +15,60 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
 from .config import settings
 
 TEMPLATES = Path(__file__).parent / "templates"
 KINDS = ("habits", "budget", "countdown")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 TIME_LIMIT_S = 10
+# On a Sprite every app runs with no network and without the machine's own control socket. So code
+# nobody has read yet cannot reach Box, Pinecone, the internet or this Sprite's settings.
+LOCKED = ("unshare", "--map-root-user", "--net", "--mount", "sh", "-c",
+          'mount -t tmpfs none /.sprite && exec "$@"', "app")
 _views: dict[str, object] = {}
+testing: set[str] = set()  # apps being tried out right now, with made-up entries in them
 
 
 class ProgramError(RuntimeError):
-    """A program on this computer failed. The message is its own last line of output."""
+    """A program on this computer failed. The message is its own last line of output.
+    `crashed` tells a bug apart from an app politely turning down what was typed."""
+
+    def __init__(self, message: str, crashed: bool = True) -> None:
+        super().__init__(message)
+        self.crashed = crashed
+
+
+class Row(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: str = Field(min_length=1, max_length=300)
+    value: str = Field("", max_length=80)
+    done: bool = False
+    can_toggle: bool = False
+    alert: bool = False
+
+
+class View(BaseModel):
+    """What an app may put on the page. Anything else is a bug in the app."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: str = Field(min_length=1, max_length=60)
+    kind: str = Field("", max_length=20)
+    headline: str = Field(min_length=1, max_length=120)
+    note: str = Field("", max_length=200)
+    add_hint: str = Field("", max_length=80)
+    progress: float | None = Field(None, ge=0, le=1)
+    alert: bool = False
+    rows: list[Row] = Field(max_length=300)
+
+
+def as_view(output: object) -> dict:
+    try:
+        return View.model_validate(output).model_dump()
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"]) or "the output"
+        raise ProgramError(f"{where}: {first['msg']}") from exc
 
 
 def rules_file() -> Path:
@@ -60,9 +103,11 @@ async def run(program: Path, *args: str, stdin: str = "") -> object:
     if not program.exists():
         raise ProgramError(f"{program.name} is missing")
 
+    locked = LOCKED if settings.is_sprite and program.parent == apps_dir() else ()
+
     def go() -> subprocess.CompletedProcess:
         return subprocess.run(
-            [sys.executable, "-X", "utf8", str(program), *args], input=stdin, encoding="utf-8",
+            [*locked, sys.executable, "-X", "utf8", str(program), *args], input=stdin, encoding="utf-8",
             capture_output=True, timeout=TIME_LIMIT_S, cwd=program.parent)
 
     try:
@@ -71,7 +116,9 @@ async def run(program: Path, *args: str, stdin: str = "") -> object:
         raise ProgramError(f"{program.name} took longer than {TIME_LIMIT_S} seconds") from exc
     if done.returncode != 0:
         lines = done.stderr.strip().splitlines()
-        raise ProgramError(lines[-1] if lines else f"{program.name} stopped with an error")
+        raise ProgramError(lines[-1][:300] if lines else f"{program.name} stopped with an error",
+                           crashed=not lines or "Traceback" in done.stderr
+                           or "SyntaxError" in lines[-1])
     try:
         return json.loads(done.stdout)
     except ValueError as exc:
@@ -80,19 +127,25 @@ async def run(program: Path, *args: str, stdin: str = "") -> object:
 
 async def view(program: Path, stdin: str = "") -> object:
     """Run a program that only reads, unless nothing it depends on has changed since last time."""
-    data = program.with_suffix(".json")
-    parts = [p.read_bytes() if p.exists() else b"" for p in (program, data)]
-    key = hashlib.sha256(repr((program, parts, stdin, date.today())).encode()).hexdigest()
-    if key not in _views:
-        if len(_views) > 200:
-            _views.clear()
+    def now() -> str:
+        parts = [p.read_bytes() if p.exists() else b""
+                 for p in (program, program.with_suffix(".json"))]
+        return hashlib.sha256(repr((program, parts, stdin, date.today())).encode()).hexdigest()
+
+    if (key := now()) in _views:
+        shown = _views[key]
+    else:
         try:
-            _views[key] = await run(program, stdin=stdin)
+            shown = await run(program, stdin=stdin)
         except ProgramError as exc:
-            _views[key] = exc
-    if isinstance(_views[key], ProgramError):
-        raise ProgramError(str(_views[key]))
-    return _views[key]
+            shown = exc
+        if now() == key:  # otherwise it changed while it ran, and this belongs to neither version
+            if len(_views) > 200:
+                _views.clear()
+            _views[key] = shown
+    if isinstance(shown, ProgramError):
+        raise ProgramError(str(shown), shown.crashed)
+    return shown
 
 
 async def review(documents: list[dict]) -> list[dict]:
@@ -109,9 +162,12 @@ def _app_file(slug: str) -> Path:
 
 
 async def show(path: Path) -> dict:
-    app = {"slug": path.stem, "example": path.stem.startswith("example-")}
+    app = {"slug": path.stem, "example": path.stem.startswith("example-"),
+           "testing": path.stem in testing}
+    if app["testing"]:
+        return app | {"ok": True, "name": path.stem, "headline": "", "rows": []}
     try:
-        return app | {"ok": True, **await view(path)}
+        return app | {"ok": True, **as_view(await view(path))}
     except ProgramError as exc:
         return app | {"ok": False, "name": path.stem, "error": str(exc)}
 
@@ -124,14 +180,20 @@ def source(slug: str) -> str:
     return _app_file(slug).read_text("utf-8")
 
 
-async def create(name: str, kind: str, example: bool = False, data: dict | None = None) -> dict:
-    name = re.sub(r'["\\\r\n]', "", name).strip()[:40]
-    slug = "-".join(re.findall(r"[a-z0-9]+", name.lower())) or kind
-    slug = f"example-{slug}" if example else slug.removeprefix("example-") or kind
+def new_file(name: str, example: bool, replace: bool = False) -> Path:
+    """Where a new app goes. Only names starting with "example-" are ever shown to visitors."""
+    slug = "-".join(re.findall(r"[a-z0-9]+", name.lower()))
+    slug = f"example-{slug or 'app'}" if example else slug.removeprefix("example-") or "app"
     path, n = apps_dir() / f"{slug}.py", 2
-    while path.exists() and not example:
+    while path.exists() and not replace:
         path, n = apps_dir() / f"{slug}-{n}.py", n + 1
     apps_dir().mkdir(parents=True, exist_ok=True)
+    return path
+
+
+async def create(name: str, kind: str, example: bool = False, data: dict | None = None) -> dict:
+    name = re.sub(r'["\\\r\n]', "", name).strip()[:40]
+    path = new_file(name or kind, example, replace=example)
     code = (TEMPLATES / f"{kind}.py").read_text("utf-8")
     path.write_text(code.replace("__NAME__", name or kind.title()), "utf-8")
     if data is not None:

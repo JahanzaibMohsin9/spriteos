@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import examples, home
+from . import builds, examples, home
 from .auth import caller, owner
 from .config import settings
 from .gateway import ConnectorError, Gateway, NotConnected
@@ -42,7 +42,7 @@ class Runtime:
             self.memory = PineconeMemory(self.gateway, settings.pinecone_index)
         else:
             self.documents = LocalDocuments(settings.local_store / "documents")
-            self.memory = LocalMemory(self.documents)
+            self.memory = LocalMemory(self.documents, settings.local_store)
         self._listed: list[Document] | None = None
         self._listed_at = float("-inf")
         self._listing: asyncio.Task | None = None
@@ -212,6 +212,32 @@ class NewApp(BaseModel):
 @app.post("/apps")
 async def create_app(new: NewApp, _: Owner) -> dict:
     return await home.create(new.name, new.kind)
+
+
+@app.post("/builds")
+async def build(new: builds.Build, _: Owner) -> dict:
+    """Install and test a program. The control plane saves before this and rewinds a failure."""
+    return await builds.build(new)
+
+
+class Lesson(BaseModel):
+    about: str = Field(min_length=1, max_length=600)
+    lesson: str = Field(min_length=1, max_length=400)
+
+
+class About(BaseModel):
+    about: str = Field(min_length=1, max_length=600)
+
+
+@app.post("/lessons")
+async def learn(new: Lesson, _: Owner) -> dict:
+    await runtime.memory.learn(new.lesson, new.about)
+    return {"learned": new.lesson}
+
+
+@app.post("/lessons/search")
+async def lessons(body: About, _: Owner) -> dict:
+    return {"lessons": await runtime.memory.lessons(body.about)}
 
 
 class Action(BaseModel):

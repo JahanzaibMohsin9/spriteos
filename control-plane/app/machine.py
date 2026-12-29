@@ -12,7 +12,7 @@ import httpx
 
 from .auth import Signer
 from .config import Settings
-from .saves import SaveError, Saves
+from .saves import FRESH, Asleep, SaveError, Saves
 
 log = logging.getLogger(__name__)
 _BACK_ONLINE_S = 60
@@ -30,9 +30,10 @@ class Machine:
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._settings, self._signer, self.saves = settings, signer, saves
         self._http = httpx.AsyncClient(
-            base_url=settings.runtime_url, timeout=90, transport=transport)
+            base_url=settings.runtime_url, timeout=90, limits=FRESH, transport=transport)
         self._lock = asyncio.Lock()  # one change, save or rewind at a time
         self._timer: asyncio.Task | None = None
+        self.data = settings.data
         settings.data.mkdir(parents=True, exist_ok=True)
         self._manifests = settings.data / "manifests.json"
         self._activity = settings.data / "activity.json"
@@ -113,7 +114,11 @@ class Machine:
     async def _rewind(self, save_id: str) -> dict:
         """Restore, wait until it answers, and compare every file in the home folder."""
         started = time.perf_counter()
-        await self.saves.restore(save_id)
+        try:
+            await self.saves.restore(save_id)
+        except Asleep:
+            await self._wake()
+            await self.saves.restore(save_id)
         restored = time.perf_counter()
         expected, manifest = self._read(self._manifests, {}).get(save_id), None
         deadline = restored + _BACK_ONLINE_S
@@ -133,6 +138,17 @@ class Machine:
             "total_ms": round((done - started) * 1000), "files": len(manifest),
             "verified": expected is not None,
         }
+
+    async def _wake(self) -> None:
+        """Any request wakes the Sprite. What it answers does not matter here."""
+        for _ in range(5):
+            try:
+                await self.ask("GET", "/manifest")
+                return
+            except RuntimeFailed as exc:
+                if exc.status != 503:
+                    return
+                await asyncio.sleep(1)
 
     async def rewind(self, save_id: str) -> dict:
         async with self._lock:
@@ -160,6 +176,37 @@ class Machine:
                 raise RuntimeFailed(422, "It did not work, so the computer was put back as it was: "
                                          f"{done.get('error')}")
             return done
+
+    async def try_out(self, body: dict, step) -> tuple[dict, dict | None]:
+        """Save, install a program and test it for real, and rewind the whole computer if it fails.
+        Returns the test result and, after a failure, the rewind."""
+        for _ in range(120):  # somebody may be trying the public demo right now
+            if self.demo["phase"] not in ("breaking", "broken", "rewinding"):
+                break
+            await asyncio.sleep(1)
+        async with self._lock:
+            self._must_be_whole()
+            save_id = await self._save("Before trying a new program")
+            step("testing", save_id)
+            try:
+                result = await self.ask("POST", "/builds", body, role="owner")
+            except RuntimeFailed as exc:
+                result = {"ok": False, "error": exc.detail}
+            if result["ok"]:
+                return result, None
+            step("rewinding", save_id)
+            return result, await self._rewind(save_id)
+
+    async def undo(self, save_id: str) -> None:
+        async with self._lock:
+            await self._rewind(save_id)
+        self.note("Undid an interrupted build", save=save_id)
+
+    async def stay_awake(self, seconds: float) -> None:
+        try:
+            await self.saves.stay_awake(seconds)
+        except SaveError:
+            log.exception("could not stay awake, so timers may wait for the next visitor")
 
     # -- the public demo -------------------------------------------------------------
 
@@ -209,10 +256,7 @@ class Machine:
         due = time.time() + after_s
 
         async def later() -> None:
-            try:
-                await self.saves.stay_awake(after_s + _BACK_ONLINE_S)
-            except SaveError:
-                log.exception("could not stay awake; the rewind may wait for the next visitor")
+            await self.stay_awake(after_s + _BACK_ONLINE_S)
             # By the clock, in short steps: after a sleep this notices at once that it is late.
             while (left := due - time.time()) > 0:
                 await asyncio.sleep(min(left, 1))

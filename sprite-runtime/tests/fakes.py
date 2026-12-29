@@ -85,7 +85,7 @@ class Cloud:
             return httpx.Response(404, json={"error": "no such index"})
         if path.endswith("/vectors/upsert"):
             for vector in body["vectors"]:
-                self.vectors[vector["id"]] = vector
+                self.vectors[vector["id"]] = vector | {"space": body.get("namespace", "")}
             return httpx.Response(200, json={"upsertedCount": len(body["vectors"])})
         if path.endswith("/query"):
             wanted = body.get("filter", {}).get("example", {}).get("$eq")
@@ -93,7 +93,8 @@ class Cloud:
                 {"id": i, "metadata": v["metadata"],
                  "score": sum(a * b for a, b in zip(v["values"], body["vector"], strict=True))}
                 for i, v in self.vectors.items()
-                if wanted is None or v["metadata"]["example"] == wanted]
+                if v["space"] == body.get("namespace", "")
+                and (wanted is None or v["metadata"]["example"] == wanted)]
             matches.sort(key=lambda m: -m["score"])
             return httpx.Response(200, json={"matches": matches[:body["topK"]]})
         self.index_ready += 1
