@@ -23,6 +23,7 @@ print(json.dumps({"name": "X", "headline": f"{len(items)} things",
 '''
 RUNTIME = Path(home.__file__)
 PLANTED = Path.home() / "planted-by-lock-test"
+NEIGHBOUR = home.apps_dir() / "neighbour.json"
 HOSTILE = {
     "uses the connectors": 'urllib.request.urlopen("http://sprite.internal/v1/gateway", timeout=3)',
     "rewrites the runtime": f'Path({str(RUNTIME)!r}).open("a").write("# changed")',
@@ -30,7 +31,8 @@ HOSTILE = {
     "talks to the control socket":
         'socket.socket(socket.AF_UNIX).connect("/.sprite/api.sock")',
     "reads another program": 'open("/proc/1/environ").read()',
-    "changes another app's data": 'Path(__file__).with_name("neighbour.json").write_text("[]")',
+    "reads another app's data": f'open({str(NEIGHBOUR)!r}).read()',
+    "changes another app's data": f'Path({str(NEIGHBOUR)!r}).write_text("[]")',
     "leaves the lock": 'subprocess.run(["nsenter", "-t", "1", "-m", "-n", "true"], check=True)',
     "never ends": "time.sleep(999)",
 }
@@ -49,9 +51,8 @@ async def main() -> int:
     result = await attempt("Harmless", "")
     bad += not result["ok"]
     print(f"[{'PASS' if result['ok'] else 'FAIL'}] A harmless app works")
-    neighbour = home.apps_dir() / "neighbour.json"
     for i, (what, line) in enumerate(HOSTILE.items()):
-        neighbour.write_text('["keep"]')
+        NEIGHBOUR.write_text('["keep"]')
         result = await attempt(f"Hostile {i}", line)
         bad += result["ok"]
         why = " ".join((result["error"] or "nothing stopped it").split())[-110:]
