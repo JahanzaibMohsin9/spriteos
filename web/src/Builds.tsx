@@ -65,8 +65,7 @@ export function BuildLog({ build, local }: { build: Build; local: boolean }) {
           return (
             <li key={i} data-kind={t.error ? 'bad' : running ? 'now' : 'good'}>
               <b>
-                {build.tries.length > 1 && `Try ${i + 1}: `}
-                wrote {plural(t.lines, 'line')} in {Math.round(t.write_s)} s
+                {build.tries.length > 1 ? `Try ${i + 1}: wrote` : 'Wrote'} {plural(t.lines, 'line')} in {Math.round(t.write_s)} s
                 {t.error ? ', and it failed' : running ? '' : ', and it passed every test'}
               </b>
               {t.error && <code>{t.error}</code>}
