@@ -18,6 +18,7 @@ import time
 from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -48,33 +49,58 @@ class SpriteGatewayClient:
         self._telemetry: deque[GatewayCallRecord] = deque(maxlen=60)
         self._counter = 0
 
+    def _find_sprite_env(self) -> str | None:
+        found = shutil.which("sprite-env")
+        if found:
+            return found
+        for candidate in ("/.sprite/bin/sprite-env", "/usr/local/bin/sprite-env"):
+            if Path(candidate).exists():
+                return candidate
+        return None
+
     def _refresh_live_connections(self) -> dict[str, str]:
-        """Refresh active connector gateway_base_url map from `sprite-env` (15s TTL)."""
+        """Refresh active connector gateway_base_url map via sprite.internal (15s TTL)."""
         now = time.monotonic()
         if now - self._last_refresh_at < 15.0:
             return self._live_connections
         self._last_refresh_at = now
-        if not settings.is_sprite_mode or not shutil.which("sprite-env"):
+        if not settings.is_sprite_mode:
             return self._live_connections
+
+        data: dict[str, Any] | None = None
+        # Primary: direct zero-overhead HTTP call to Fly's internal gateway list endpoint
         try:
-            proc = subprocess.run(
-                ["sprite-env", "connectors", "list", "--json"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                data = json.loads(proc.stdout)
-                found: dict[str, str] = {}
-                for conn in data.get("connections", []):
-                    prov = str(conn.get("provider", "")).lower()
-                    url = str(conn.get("gateway_base_url", "")).rstrip("/")
-                    if prov and url:
-                        found[prov] = url
-                self._live_connections = found
+            r = httpx.get("http://sprite.internal/v1/gateway/list", timeout=2.5)
+            if r.status_code == 200:
+                data = r.json()
         except Exception:
-            pass
+            data = None
+
+        # Fallback: sprite-env connectors list (no --json flag; always prints JSON)
+        if data is None:
+            sprite_env_bin = self._find_sprite_env()
+            if sprite_env_bin:
+                try:
+                    proc = subprocess.run(
+                        [sprite_env_bin, "connectors", "list"],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    if proc.returncode == 0 and proc.stdout.strip():
+                        data = json.loads(proc.stdout)
+                except Exception:
+                    pass
+
+        if data:
+            found: dict[str, str] = {}
+            for conn in data.get("connections", []):
+                prov = str(conn.get("provider", "")).lower()
+                url = str(conn.get("gateway_base_url", "")).rstrip("/")
+                if prov and url:
+                    found[prov] = url
+            self._live_connections = found
         return self._live_connections
 
     def has_live_connection(self, provider_slug: str) -> bool:
@@ -171,6 +197,7 @@ class SpriteGatewayClient:
         slugs = [
             ("box", settings.box_connector_slug, "Durable personal document vault (survives VM rollback)"),
             ("pinecone", settings.pinecone_connector_slug, "Shared cross-app personal semantic memory"),
+            ("github", "github", "Live developer identity & repository context"),
             ("deepgram", settings.deepgram_connector_slug, "Voice command transcription & spoken briefs"),
             ("workos", settings.workos_connector_slug, "Scoped single-app guest sharing & audit trail"),
         ]
