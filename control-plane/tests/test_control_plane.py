@@ -265,7 +265,8 @@ def sprite_saves(*replies):
     def handle(request):
         seen.append((request.method, request.url.path, json.loads(request.content or b"null")))
         return queue.pop(0)
-    settings = Settings(_env_file=None, SPRITES_CONTROL_TOKEN="t", SPRITEOS_MODE="sprite")
+    settings = Settings(_env_file=None, SPRITES_CONTROL_TOKEN="t", SPRITEOS_MODE="sprite",
+                        SPRITE_NAME="spriteos-personal")
     return SpriteSaves(settings, httpx.MockTransport(handle)), seen
 
 
