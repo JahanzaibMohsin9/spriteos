@@ -200,7 +200,10 @@ def create_app(settings: Settings | None = None,
     @app.post("/api/speak")
     async def speak(request: Request, who: Who) -> Response:
         """Read the most urgent things this caller can see aloud. The same words are only made once."""
-        text = briefing((await machine.look(who)).get("findings") or [])
+        seen = await machine.look(who)
+        if seen.get("documents_loading") or seen.get("documents_error"):
+            raise HTTPException(409, "The documents are not here yet. Try again in a moment.")
+        text = briefing(seen.get("findings") or [])
         audio = voice.known(text)
         if audio is None:
             may_use_voice(who, request)

@@ -517,7 +517,7 @@ def test_what_is_read_aloud_sounds_like_a_person():
 async def test_the_same_words_are_bought_once_and_visitors_share_a_daily_amount(make, monkeypatch):
     monkeypatch.setattr(app.web, "VOICES_PER_DAY", 2)
     client, computer, machine = make()
-    bought, findings, real = [], list(FOUND), computer.handle
+    bought, findings, real, loading = [], list(FOUND), computer.handle, True
 
     def handle(request):
         if request.url.path == "/speak":
@@ -525,9 +525,12 @@ async def test_the_same_words_are_bought_once_and_visitors_share_a_daily_amount(
             return httpx.Response(200, json={
                 "audio_base64": base64.b64encode(b"mp3").decode(), "content_type": "audio/mpeg"})
         if request.url.path == "/state":
-            return httpx.Response(200, json={"findings": list(findings)})
+            return httpx.Response(200, json={"findings": list(findings), "documents_loading": loading})
         return real(request)
     machine._http._transport = httpx.MockTransport(handle)
+    assert (await client.post("/api/speak")).status_code == 409 and not bought
+    loading = False
+    machine._turned()
     for _ in range(3):
         said = await client.post("/api/speak")
         assert said.content == b"mp3" and said.headers["content-type"] == "audio/mpeg"
