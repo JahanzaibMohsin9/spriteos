@@ -149,7 +149,13 @@ export function Documents(props: { state: State; id: string; refresh: () => Prom
   const [making, setMaking] = useState(false)
   const [replying, setReplying] = useState(false)
   const computer = state.computer
-  const documents = computer?.documents ?? []
+  const found = computer?.documents ?? []
+  // Each reply goes right below the document it answers.
+  const replyTo = (d: Doc) => found.find((r) => title(r.name) === `${REPLY}${title(d.name)}`)
+  const replies = new Set(found.map(replyTo))
+  const documents = found
+    .filter((d) => !replies.has(d))
+    .flatMap((d) => [d, replyTo(d)].filter((x) => x !== undefined))
   const open = documents.find((d) => d.id === id)
   const reading = open ?? documents[0]
   const finding = computer?.findings.find((f) => f.document_id === reading?.id)

@@ -184,7 +184,7 @@ class Builder:
                     "checks": len(build["checks"])}}
                 self._builds = [build, *self._builds][:_KEEP]
                 self._keep()
-                self._machine.note("Tested and kept an example app Claude wrote")
+                self._machine.note(f"Tested {build['name']}, an app Claude wrote, and kept it")
             else:
                 log.error("the example app %s failed here: %s", file.stem, result["error"])
             done.append(file.stem)

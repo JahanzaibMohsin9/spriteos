@@ -34,7 +34,8 @@ saves its data, then prints exactly one JSON object and nothing else:
  "rows": [{"text": str, "value": str (short, right-aligned, optional), "done": bool (optional),
            "can_toggle": bool (optional, shows a checkbox), "alert": bool (optional)}]}
 No other keys. Leave optional keys out rather than sending null. All text goes on a page as plain \
-text. Keep it short, warm and concrete, with no emoji.
+text. Keep it short, warm and concrete, with no emoji. `alert` turns things red, so it is only \
+for what is late, over a limit or wrong, never for good news.
 
 The owner has one text box, one checkbox per row and one remove button per row, and nothing else. \
 Parse what they type generously. When it makes no sense, call sys.exit with one short sentence that \

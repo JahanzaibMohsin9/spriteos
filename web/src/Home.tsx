@@ -151,8 +151,9 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
           <h1>A personal computer you’re allowed to break</h1>
           <p>
             It reads paperwork, spots deadlines and price rises, and runs small apps
-            {state.builds.length > 0 && ' that Claude writes and tests here'}, all on one Fly.io
-            Sprite. Press Break it to let a rogue program wreck it. Then rewind.
+            {state.builds.length > 0 && ' written by Claude'}, all on one Fly.io Sprite. Press Break
+            it and choose a disaster. The damage is real, and the whole computer comes back in
+            seconds.
           </p>
         </div>
       ) : (
@@ -203,11 +204,12 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
             )}
             {state.daily && state.daily.documents > 0 && !broken && (
               <p className="daily">
-                Nobody has to be here for this. On {dayOf(state.daily.at)} at{' '}
-                {clockOf(state.daily.at)} the computer woke up, saved itself and read all{' '}
+                It also does this by itself, once a day. On {dayOf(state.daily.at)} at{' '}
+                {clockOf(state.daily.at)} it woke up, made a save point and read all{' '}
                 {plural(state.daily.documents, 'document')} again.
               </p>
             )}
+            <WrittenHere state={state} />
           </section>
           <div className="side">
             <Ask state={state} />
@@ -226,7 +228,7 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
                   <li key={app.slug}>
                     <a href="#/apps">
                       <span>{app.name}</span>
-                      <b data-alert={app.alert || !app.ok || undefined}>
+                      <b data-alert={!app.ok || undefined}>
                         {app.ok ? app.headline : 'Stopped working'}
                       </b>
                       {app.progress != null && (
@@ -239,7 +241,6 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
                 ))}
               </ul>
             </section>
-            <WrittenHere state={state} />
           </div>
         </div>
       )}

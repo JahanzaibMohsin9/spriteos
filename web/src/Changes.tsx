@@ -13,9 +13,9 @@ const HOW: Record<Changed['how'], string> = {
 function count(file: Changed): string {
   if (file.how === 'deleted') return plural(file.removed, 'line') + ' gone'
   if (file.how === 'locked') return 'unreadable'
-  return [file.removed && `${file.removed} out`, file.added && `${file.added} in`]
+  return [file.removed && `−${file.removed}`, file.added && `+${file.added}`]
     .filter(Boolean)
-    .join(', ')
+    .join(' ')
 }
 
 /** Files that differ from a save point, each opening to the lines themselves. */

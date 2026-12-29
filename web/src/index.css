@@ -427,14 +427,17 @@ input[type='radio'] {
   background: var(--blue);
   transition: width 0.25s ease-out;
 }
-.written h2 {
+.written {
+  margin-top: 44px;
+}
+.written > h2 {
   margin-bottom: 8px;
 }
-.written li {
+.written > ul > li {
   padding: 8px 0;
   border-bottom: 1px solid var(--rule);
 }
-.written span {
+.written > ul > li > span {
   display: block;
   color: var(--muted);
   font-size: 0.9375rem;
@@ -1394,6 +1397,17 @@ dialog .changes {
 }
 .evidence h3 {
   margin-bottom: 8px;
+}
+.evidence blockquote {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 14px;
+  padding: 14px 18px;
+  border-radius: 4px;
+  background: #15181e;
+  color: #fff;
+  font: 0.9375rem/1.6 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  white-space: pre-wrap;
 }
 @media (max-width: 760px) {
   .evidence {

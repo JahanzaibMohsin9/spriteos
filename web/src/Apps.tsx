@@ -222,7 +222,11 @@ function NewApp({ onClose, refresh }: { onClose: () => void } & Refresh) {
 export function Apps({ state, refresh }: { state: State } & Refresh) {
   const [adding, setAdding] = useState(false)
   const owner = state.role === 'owner'
-  const apps = state.computer?.apps ?? []
+  const written = (slug: string) => state.builds.some((b) => b.slug === slug && b.state === 'done')
+  // The ones Claude wrote come first. Otherwise the order stays as it is.
+  const apps = [...(state.computer?.apps ?? [])].sort(
+    (a, b) => Number(written(b.slug)) - Number(written(a.slug)),
+  )
   return (
     <main>
       <div className="page-head">
