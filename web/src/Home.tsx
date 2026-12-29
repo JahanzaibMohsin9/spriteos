@@ -205,7 +205,7 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
             {state.daily && state.daily.documents > 0 && !broken && (
               <p className="daily">
                 It also does this by itself, once a day. On {dayOf(state.daily.at)} at{' '}
-                {clockOf(state.daily.at)} it woke up, made a save point and read all{' '}
+                {clockOf(state.daily.at)} it woke up and read all{' '}
                 {plural(state.daily.documents, 'document')} again.
               </p>
             )}

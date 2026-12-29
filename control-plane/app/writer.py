@@ -203,7 +203,8 @@ class Claude:
         """The program, and after a failure also what to learn from it."""
         parts = [_describe(request, given), f'Name: {plan["name"]}',
                  f'Checks it must pass, in order:\n{json.dumps(plan["checks"], indent=1)}\n'
-                 "After them it is given odd input, which must not crash it."]
+                 "After them it is given odd input, which must not crash it, and then a "
+                 "damaged data file, which must make it stop with an error."]
         if given.get("app"):
             parts.append("Keep reading the data file as it is now, and never lose what is in it.")
         if lessons:

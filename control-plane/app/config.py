@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     local_home: Path = Field(ROOT.parent / "sprite-runtime" / "home", alias="SPRITEOS_HOME")
 
     demo_rewind_after_s: float = Field(90, alias="DEMO_REWIND_AFTER_S")
-    demo_gap_s: float = Field(20, alias="DEMO_GAP_S")
+    demo_gap_s: float = Field(5, alias="DEMO_GAP_S")
     demo_per_day: int = Field(60, alias="DEMO_PER_DAY")
 
     @property

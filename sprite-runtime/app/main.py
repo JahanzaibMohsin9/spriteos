@@ -211,13 +211,14 @@ async def add_examples(_: Owner) -> dict:
 @app.post("/examples/refresh")
 async def refresh_examples(_: Owner) -> dict:
     """Once a day: put the examples back as they should be, if this computer has them at all.
-    A visitor's ticks from yesterday go, habits end today, and changed documents are updated."""
+    A visitor's ticks from yesterday go, habits end today, and changed documents are updated.
+    The control plane does the same for the example apps Claude wrote."""
     known = {d.name: d.text for d in await runtime.list() if d.example}
     changed = [n for n, text in examples.DOCUMENTS.items() if known and known.get(n) != text]
     for name in changed:
         await runtime.add(name, examples.DOCUMENTS[name], example=True)
     if known:
-        await home.create_examples()
+        await home.create_examples(again=True)
     return {"examples": bool(known), "documents": len(changed)}
 
 

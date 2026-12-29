@@ -75,21 +75,24 @@ class Daily:
             await asyncio.sleep(wait)
 
     async def run(self) -> None:
+        await self._look("owner")  # nothing is saved or changed until everything can be reached
         kept = await self._machine.change("POST", "/examples/refresh", None,
-                                          save_as="Daily save point")
+                                          save_as="Daily save point", reuse=True)
         if kept.get("examples"):
             await self._builder.install_shipped()
-        found = {}
-        for role in ("owner", "visitor"):
-            state = await self._machine.ask("GET", "/state", role=role)
-            if problem := state["documents_error"] or state["review_error"]:
-                raise RuntimeFailed(503, problem)
-            if state["documents_loading"]:
-                raise RuntimeFailed(503, "the documents are still loading")
-            found[role] = self._summary(state)
+            await self._builder.reset_shipped()
+        found = {role: self._summary(await self._look(role)) for role in ("owner", "visitor")}
         self.last = {"day": self._today(), "version": self._version, "at": time.time(), **found}
         self._file.write_text(json.dumps(self.last), "utf-8")
-        self._machine.note("Woke up, saved itself and read every document")
+        self._machine.note("Read every document again, as it does each day")
+
+    async def _look(self, role: str) -> dict:
+        state = await self._machine.ask("GET", "/state", role=role)
+        if problem := state["documents_error"] or state["review_error"]:
+            raise RuntimeFailed(503, problem)
+        if state["documents_loading"]:
+            raise RuntimeFailed(503, "the documents are still loading")
+        return state
 
     def _summary(self, state: dict) -> dict:
         today = datetime.now(UTC).date()

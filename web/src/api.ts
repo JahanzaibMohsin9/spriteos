@@ -151,6 +151,8 @@ export interface Build {
   learned: string | null
   error: string | null
   /** Set when it was written elsewhere and this computer then tested it itself. */
+  /** How many failed tries can be run again. */
+  replays?: number
   installed?: { at: number; seconds: number; checks: number }
 }
 

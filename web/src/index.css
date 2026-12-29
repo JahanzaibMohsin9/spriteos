@@ -1414,3 +1414,17 @@ dialog .changes {
     grid-column: 1;
   }
 }
+.again {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin-top: 10px;
+}
+.again span {
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+.again span b {
+  display: inline;
+  color: var(--ink);
+}

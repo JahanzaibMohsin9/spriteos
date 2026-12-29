@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { api, type Build, type Check, type Doc, type MiniApp, type State } from './api'
+import { api, type Build, type Check, type Doc, type MiniApp, type Rewind, type State } from './api'
 import { dayOf, plural, seconds, title } from './format'
 import { Dialog, Problem, useAction } from './ui'
 
@@ -16,7 +16,12 @@ const NOW: Record<Build['state'], string> = {
   failed: '',
 }
 
-const PLAIN = ['Keeps your data', 'Survives odd input', 'Touches only its own files']
+const PLAIN = [
+  'Keeps your data',
+  'Survives odd input',
+  'Never hides damaged data',
+  'Touches only its own files',
+]
 const VERB = { add: 'Type', toggle: 'Tick row', remove: 'Remove row' }
 
 function CheckLine({ check }: { check: Check }) {
@@ -26,6 +31,38 @@ function CheckLine({ check }: { check: Check }) {
       {VERB[check.action]} {value}
       {check.shows && <> and it shows “{check.shows}”</>}
     </li>
+  )
+}
+
+/** The try that failed, run once more on the real computer. Only the writing is from back then. */
+function Again({ build, attempt, local }: { build: Build; attempt: number; local: boolean }) {
+  const [result, setResult] = useState<{ error: string | null; rewind: Rewind } | null>(null)
+  const { busy, error, run } = useAction()
+  const again = () =>
+    run(async () => {
+      setResult(null)
+      setResult(await api('POST', `/builds/${build.id}/again`, { attempt }))
+    })
+  return (
+    <div className="again">
+      <button className="quiet" disabled={busy} onClick={again}>
+        {busy ? 'Saving, testing, rewinding' : 'Run this program again, now'}
+      </button>
+      <div aria-live="polite">
+        {!busy && !result && !error && (
+          <span>It fails for real, and the {local ? 'home folder' : 'whole Sprite'} goes back.</span>
+        )}
+        {result && (
+          <span>
+            {result.error ? 'Just now it failed again and was caught: ' : 'This time it passed. '}
+            {result.error && <code>{result.error}</code>}
+            The {local ? 'home folder' : 'whole Sprite'} was back in{' '}
+            <b>{seconds(result.rewind.total_ms)}</b>, and all {result.rewind.files} files match.
+          </span>
+        )}
+      </div>
+      <Problem>{error}</Problem>
+    </div>
   )
 }
 
@@ -75,6 +112,9 @@ export function BuildLog({ build, local }: { build: Build; local: boolean }) {
                   The {computer} went back in {seconds(t.rewind.total_ms)}. All{' '}
                   {t.rewind.files} files match the save point.
                 </span>
+              )}
+              {t.error && i < (build.replays ?? 0) && (
+                <Again build={build} attempt={i} local={local} />
               )}
               {!t.error && !running && (
                 <span>

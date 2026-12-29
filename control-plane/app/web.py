@@ -24,6 +24,9 @@ from .saves import SaveError, make_saves
 from .writer import Claude, Lent, WriterError
 
 
+BIGGEST_PDF = 8_000_000  # as base64, so 6 MB
+
+
 def create_app(settings: Settings | None = None,
                runtime_transport: httpx.AsyncBaseTransport | None = None,
                writer: Writer | None = None) -> FastAPI:
@@ -36,6 +39,7 @@ def create_app(settings: Settings | None = None,
     daily = Daily(machine, builder)
     sign_ins, questions = Limiter(8, 300), Limiter(12, 60)
     all_questions, demos = Limiter(40, 60), Limiter(settings.demo_per_day, 86_400)
+    plays = Limiter(20, 3600)
     ticks, all_ticks, looks = Limiter(20, 60), Limiter(60, 60), Limiter(30, 60)
 
     @asynccontextmanager
@@ -61,6 +65,11 @@ def create_app(settings: Settings | None = None,
             origin is not None and origin.split("://")[-1] != request.headers.get("host"))
         if request.method not in ("GET", "HEAD") and foreign:
             return JSONResponse({"detail": "This request came from another site."}, 403)
+        # Only a PDF from the owner is big. Anything else is turned away before it is read.
+        size = request.headers.get("content-length", "0")
+        most = BIGGEST_PDF if request.url.path == "/api/pdf" and role(request) == "owner" else 100_000
+        if "transfer-encoding" in request.headers or not size.isdigit() or int(size) > most:
+            return JSONResponse({"detail": "That is too big."}, 413)
         reply = await call_next(request)
         reply.headers.update({
             "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
@@ -141,7 +150,9 @@ def create_app(settings: Settings | None = None,
                  "daily": daily.seen_by(who), "computer": None, "saves": [], "problem": None}
         try:
             found["computer"] = await machine.ask("GET", "/state", role=who)
-            found["saves"] = (await machine.list_saves())[:40]
+            found["computer"]["calls"] = machine.calls(
+                found["computer"].get("calls", []), who == "owner")
+            found["saves"] = await machine.shown_saves()
         except (RuntimeFailed, SaveError) as exc:
             found["problem"] = str(exc)
         return found
@@ -164,15 +175,30 @@ def create_app(settings: Settings | None = None,
     class Disaster(BaseModel):
         kind: Literal["wreck", "ransom", "tamper"] = "wreck"
 
+    def may_play(request: Request, who: str) -> None:
+        if machine.is_broken():
+            raise HTTPException(409, "The computer is broken right now. Rewind it first.")
+        if who == "owner":
+            return
+        wait = settings.demo_gap_s - (time.time() - machine.last_play)
+        if wait > 0:
+            raise HTTPException(429, f"It was only just rewound. Ready in {round(wait) + 1} seconds.")
+        if not plays.allow(address(request)):
+            raise HTTPException(429, "You have tried this 20 times in an hour. Give it a rest.")
+        if not demos.allow():
+            raise HTTPException(429, "That is all for today. It works again tomorrow.")
+
+    class Again(BaseModel):
+        attempt: int = Field(0, ge=0, le=5)
+
+    @app.post("/api/builds/{build_id}/again")
+    async def again(build_id: str, body: Again, request: Request, who: Who) -> dict:
+        may_play(request, who)
+        return await builder.rehearse(build_id, body.attempt, who == "owner")
+
     @app.post("/api/demo/break")
-    async def break_it(who: Who, body: Disaster | None = None) -> dict:
-        since = time.time() - machine.demo.get("finished_at", 0)
-        if who != "owner":
-            if since < settings.demo_gap_s:
-                wait = round(settings.demo_gap_s - since) + 1
-                raise HTTPException(429, f"Someone just did this. Try again in {wait} seconds.")
-            if not demos.allow():
-                raise HTTPException(429, "That is all for today. It works again tomorrow.")
+    async def break_it(request: Request, who: Who, body: Disaster | None = None) -> dict:
+        may_play(request, who)
         await machine.break_it((body or Disaster()).kind)
         return machine.demo_for(who == "owner")
 
@@ -208,7 +234,7 @@ def create_app(settings: Settings | None = None,
         return done
 
     class Pdf(BaseModel):
-        data: str = Field(min_length=1, max_length=8_000_000)
+        data: str = Field(min_length=1, max_length=BIGGEST_PDF)
 
     @app.post("/api/pdf", dependencies=OwnerOnly)
     async def read_pdf(body: Pdf) -> dict:

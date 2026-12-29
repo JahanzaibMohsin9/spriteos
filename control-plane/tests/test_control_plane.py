@@ -288,7 +288,7 @@ async def test_visitors_cannot_wear_it_out(make):
     await client.post("/api/demo/break")
     await client.post("/api/demo/rewind")
     refused = await client.post("/api/demo/break")
-    assert refused.status_code == 429 and "Try again in" in refused.json()["detail"]
+    assert refused.status_code == 429 and "Ready in" in refused.json()["detail"]
     codes = [(await client.post("/api/ask", json={"text": "hello"})).status_code for _ in range(13)]
     assert codes == [200] * 12 + [429]
 
@@ -360,3 +360,56 @@ async def test_sprite_save_points_use_the_real_api_and_notice_late_failures():
     with pytest.raises(SaveError, match="without confirming"):
         await saves.restore(made)
     assert [s["id"] for s in await saves.list()] == ["save-2", "save-1"]
+
+
+async def test_one_visitor_cannot_use_up_the_demo(make):
+    client, _, machine = make(DEMO_PER_DAY=5)
+    assert (await client.post("/api/demo/break")).status_code == 200
+    for _ in range(10):
+        assert (await client.post("/api/demo/break")).status_code == 409
+    await client.post("/api/demo/rewind")
+    assert (await client.post("/api/demo/break")).status_code == 200
+
+
+async def test_a_rewind_that_fails_in_any_way_is_tried_again(make, monkeypatch):
+    client, _, machine = make()
+    await client.post("/api/demo/break")
+    real = machine.saves.restore
+
+    async def explode(_):
+        raise ValueError("not JSON")
+    monkeypatch.setattr(machine.saves, "restore", explode)
+    with pytest.raises(ValueError):
+        await client.post("/api/demo/rewind")
+    assert machine.demo["phase"] == "broken" and not machine._timer.done()
+    monkeypatch.setattr(machine.saves, "restore", real)
+    assert (await client.post("/api/demo/rewind")).json()["phase"] == "done"
+
+
+async def test_big_requests_are_turned_away_unread(make):
+    client, computer, _ = make()
+    for path in ("/api/pdf", "/api/ask", "/api/demo/break"):
+        assert (await client.post(path, content=b"x" * 200_000)).status_code == 413
+    await signed_in(client)
+    assert (await client.post("/api/pdf", json={"data": "x" * 200_000})).status_code == 200
+
+
+async def test_the_owners_own_save_points_are_never_crowded_out(make):
+    client, computer, machine = make()
+    await signed_in(client)
+    mine = (await client.post("/api/saves")).json()["id"]
+    for i in range(70):
+        (computer.home / "rules.py").write_text(str(i))
+        await machine._save("Before the rogue program")
+    shown = (await client.get("/api/state")).json()["saves"]
+    assert len(shown) == 24 and shown[-1]["id"] == mine
+    assert (await client.get(f"/api/saves/{mine}/changes")).json()["files"][0]["name"] == "rules.py"
+    assert len(list(machine._copies.glob("*.json"))) == 61
+
+
+async def test_the_list_of_calls_survives_a_rewind_and_hides_which_files(make):
+    _, _, machine = make()
+    call = {"at": "2026-12-29T10:00:00", "path": "/2.0/files/123456789/content", "service": "box"}
+    assert machine.calls([call], owner=True) == [call]
+    assert machine.calls([], owner=True) == [call]
+    assert machine.calls([], owner=False)[0]["path"] == "/2.0/files/…/content"

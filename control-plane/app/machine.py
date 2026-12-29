@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 from datetime import UTC, datetime
 
@@ -41,9 +42,13 @@ class Machine:
         self._manifests = settings.data / "manifests.json"
         self._copies = settings.data / "copies"  # the home folder's text at each save point
         self._copies.mkdir(exist_ok=True)
+        self._by_hand = settings.data / "by_hand.json"  # the owner's own save points
+        self._calls = settings.data / "calls.json"
+        self._rehearsing = settings.data / "rehearsing.json"
         self._activity = settings.data / "activity.json"
         self._demo_file = settings.data / "demo.json"
         self._listed: tuple[float, list[dict]] | None = None
+        self.last_play = 0.0  # when a visitor last had the computer rewound
         self.demo: dict = self._read(self._demo_file, {"phase": "idle"})
 
     @staticmethod
@@ -55,8 +60,10 @@ class Machine:
 
     async def start(self) -> None:
         """If this process stopped while the computer was broken, put it right first."""
-        if self.demo["phase"] in ("breaking", "broken", "rewinding"):
+        if self.is_broken():
             self._schedule_rewind(1)
+        elif left := self._read(self._rehearsing, None):
+            self._put_right(left["save"], 1)
 
     async def aclose(self) -> None:
         if self._timer:
@@ -94,12 +101,40 @@ class Machine:
     def activity(self) -> list[dict]:
         return self._read(self._activity, [])[:30]
 
+    def calls(self, new: list[dict], owner: bool) -> list[dict]:
+        """Requests to Box and Pinecone. A rewind makes the Sprite forget its list, so it is kept
+        here. Visitors do not see which files, because some are private."""
+        known = self._read(self._calls, [])
+        seen = {(c["at"], c["path"]) for c in known}
+        if fresh := [c for c in new if (c["at"], c["path"]) not in seen]:
+            known = sorted(known + fresh, key=lambda c: c["at"], reverse=True)[:60]
+            self._calls.write_text(json.dumps(known), "utf-8")
+        return known if owner else [
+            c | {"path": re.sub(r"\d{4,}", "…", c["path"])} for c in known]
+
     # -- save points -----------------------------------------------------------------
 
     async def list_saves(self) -> list[dict]:
         if self._listed is None or time.monotonic() - self._listed[0] > _SAVES_TTL_S:
             self._listed = time.monotonic(), await self.saves.list()
         return self._listed[1]
+
+    async def shown_saves(self) -> list[dict]:
+        """The newest 24 for the tape. The owner's own always have a place, however many the demo
+        makes after them."""
+        saves, mine = await self.list_saves(), self._read(self._by_hand, [])
+        own = [s for s in saves if s["id"] in mine][:12]
+        rest = [s for s in saves if s not in own][:24 - len(own)]
+        return sorted(own + rest, key=lambda s: s["id"], reverse=True)
+
+    async def _save_or_reuse(self, comment: str) -> str:
+        """The latest save point if nothing has changed since then, otherwise a new one."""
+        manifest = await self.ask("GET", "/manifest")
+        latest = next(iter(await self.saves.list()), None)
+        if (latest and self._read(self._manifests, {}).get(latest["id"]) == manifest
+                and (self._copies / f"{latest['id']}.json").exists()):
+            return latest["id"]
+        return await self._save(comment)
 
     async def _save(self, comment: str) -> str:
         manifest, files = await asyncio.gather(
@@ -108,18 +143,24 @@ class Machine:
         self._listed = None
         self._keep_copy(save_id, files)
         known = self._read(self._manifests, {}) | {save_id: manifest}
-        self._manifests.write_text(json.dumps(dict(list(known.items())[-60:])), "utf-8")
+        mine = self._read(self._by_hand, [])
+        recent = set(list(known)[-60:])
+        self._manifests.write_text(json.dumps(
+            {k: v for k, v in known.items() if k in recent or k in mine}), "utf-8")
         return save_id
 
     def _keep_copy(self, save_id: str, files: dict) -> None:
         (self._copies / f"{save_id}.json").write_text(json.dumps(files), "utf-8")
+        mine = self._read(self._by_hand, [])
         for old in sorted(self._copies.glob("*.json"))[:-60]:
-            old.unlink()
+            if old.stem not in mine:
+                old.unlink()
 
     def _copy(self, save_id: str) -> dict:
         files = self._read(self._copies / f"{save_id}.json", None)
         if files is None:
-            raise RuntimeFailed(404, "This save point is from before changes were recorded.")
+            raise RuntimeFailed(404, "What was in this save point was not kept here. "
+                                     "Only a full rewind can use it.")
         return files
 
     async def changes(self, save_id: str) -> list[dict]:
@@ -145,6 +186,8 @@ class Machine:
         async with self._lock:
             self._must_be_whole()
             save_id = await self._save(comment)
+            self._by_hand.write_text(json.dumps(
+                [*self._read(self._by_hand, []), save_id][-30:]), "utf-8")
         self.note("Saved this computer", save=save_id)
         return save_id
 
@@ -197,15 +240,17 @@ class Machine:
         return result
 
     def _must_be_whole(self) -> None:
-        if self.demo["phase"] in ("breaking", "broken", "rewinding"):
+        if self.is_broken():
             raise RuntimeFailed(409, "The computer is broken right now. Rewind it first.")
 
     async def change(self, method: str, path: str, body: dict | None, *,
-                     save_as: str | None = None) -> dict:
+                     save_as: str | None = None, reuse: bool = False) -> dict:
         """An owner change, with a save point first if it could go wrong."""
         async with self._lock:
             self._must_be_whole()
-            save_id = await self._save(save_as) if save_as else None
+            save_id = None
+            if save_as:
+                save_id = await (self._save_or_reuse if reuse else self._save)(save_as)
             done = await self.ask(method, path, body, role="owner")
             if save_id and done.get("ok") is False:
                 await self._rewind(save_id)
@@ -218,12 +263,12 @@ class Machine:
         """Save, install a program and test it for real, and rewind the whole computer if it fails.
         Returns the test result and, after a failure, the rewind."""
         for _ in range(120):  # somebody may be trying the public demo right now
-            if self.demo["phase"] not in ("breaking", "broken", "rewinding"):
+            if not self.is_broken():
                 break
             await asyncio.sleep(1)
         async with self._lock:
             self._must_be_whole()
-            save_id = await self._save("Before trying a new program")
+            save_id = await self._save_or_reuse("Before trying a new program")
             step("testing", save_id)
             try:
                 result = await self.ask("POST", "/builds", body, role="owner")
@@ -234,13 +279,39 @@ class Machine:
             step("rewinding", save_id)
             return result, await self._rewind(save_id)
 
+    async def rehearse(self, body: dict) -> dict:
+        """Try a program that is known to fail once more, for real, and go back whatever happens."""
+        async with self._lock:
+            self._must_be_whole()
+            save_id = await self._save_or_reuse("Before a failed program ran again")
+            self._rehearsing.write_text(json.dumps({"save": save_id}), "utf-8")
+            try:
+                try:
+                    result = await self.ask("POST", "/builds", body, role="owner")
+                except RuntimeFailed as exc:
+                    result = {"ok": False, "error": exc.detail}
+                rewind = await self._rewind(save_id)
+            except Exception:
+                self._put_right(save_id, 5)
+                self._rehearsing.unlink(missing_ok=True)
+                raise
+            self._rehearsing.unlink(missing_ok=True)
+            self.last_play = time.time()
+        self.note("Ran a failed program again and went back", save=save_id, ms=rewind["total_ms"])
+        return {"error": result.get("error"), "rewind": rewind}
+
+    def _put_right(self, save_id: str, after_s: float) -> None:
+        """Something was cut short. Treat the computer as broken until its rewind has worked."""
+        self._set_demo(phase="broken", save=save_id, rewinds_at=time.time() + after_s)
+        self._schedule_rewind(after_s)
+
     async def undo(self, save_id: str) -> None:
         async with self._lock:
             await self._rewind(save_id)
         self.note("Undid an interrupted build", save=save_id)
 
     async def stay_awake(self, seconds: float) -> None:
-        if not seconds and self.demo["phase"] in ("breaking", "broken", "rewinding"):
+        if not seconds and self.is_broken():
             return  # somebody else still counts on being rewound
         try:
             await self.saves.stay_awake(seconds)
@@ -254,17 +325,14 @@ class Machine:
         self._demo_file.write_text(json.dumps(demo), "utf-8")
         return demo
 
+    def is_broken(self) -> bool:
+        return self.demo["phase"] in ("breaking", "broken", "rewinding")
+
     async def break_it(self, kind: str = "wreck") -> dict:
         """Save, then let a hostile program loose. A rewind always follows, asked for or not."""
         async with self._lock:
             self._must_be_whole()
-            manifest = await self.ask("GET", "/manifest")
-            latest = next(iter(await self.saves.list()), None)
-            if (latest and self._read(self._manifests, {}).get(latest["id"]) == manifest
-                    and (self._copies / f"{latest['id']}.json").exists()):
-                save_id = latest["id"]  # nothing changed since, so that one will do
-            else:
-                save_id = await self._save("Before the rogue program")
+            save_id = await self._save_or_reuse("Before the rogue program")
             self._set_demo(phase="breaking", save=save_id)
             self._schedule_rewind(self._settings.demo_rewind_after_s)
             report = await self.ask("POST", "/rogue", {"kind": kind}, role="owner")
@@ -284,19 +352,22 @@ class Machine:
 
     async def rewind_demo(self) -> dict:
         async with self._lock:
-            if self.demo["phase"] not in ("breaking", "broken", "rewinding"):
+            if not self.is_broken():
                 return self.demo
             save_id, report = self.demo["save"], self.demo.get("report")
             self._set_demo(phase="rewinding", save=save_id, report=report)
             try:
                 result = await self._rewind(save_id)
-            except (SaveError, RuntimeFailed) as exc:
-                self._set_demo(phase="broken", save=save_id, report=report, error=str(exc),
+            except Exception as exc:  # whatever it was, there must be another try
+                known = isinstance(exc, SaveError | RuntimeFailed)
+                self._set_demo(phase="broken", save=save_id, report=report,
+                               error=str(exc) if known else "The rewind stopped unexpectedly.",
                                rewinds_at=time.time() + 15)
                 self._schedule_rewind(15)
                 raise
             if self._timer and self._timer is not asyncio.current_task():
                 self._timer.cancel()
+            self.last_play = time.time()
             self.note("Rewound after the rogue program", save=save_id, ms=result["total_ms"])
             return self._set_demo(phase="done", save=save_id, report=report, result=result,
                                   finished_at=time.time())

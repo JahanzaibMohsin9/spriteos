@@ -238,8 +238,17 @@ export function Apps({ state, refresh }: { state: State } & Refresh) {
         )}
         <p>
           Each app is one small Python program with its own data file, stored on this computer.
-          {!owner && ' Tick something off. Then break the computer, rewind it, and see if your tick survived.'}
+          {!owner &&
+            ' Tick something off. Then break the computer, rewind it, and see if your tick survived.'}
+          {owner && ' The examples start over each day, unless you change their code.'}
         </p>
+        {!owner && state.builds.length > 0 && (
+          <p>
+            Claude wrote the first {state.builds.length}. Asking it for a new app uses the owner’s
+            plan, so only the owner can. Open “How it was built” to see every step, and to run a try
+            that failed again.
+          </p>
+        )}
       </div>
       {state.can_build && !state.builds.some(isBusy) && <Composer refresh={refresh} />}
       {owner && !state.can_build && (

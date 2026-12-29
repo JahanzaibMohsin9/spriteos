@@ -10,8 +10,10 @@ import asyncio
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -21,17 +23,18 @@ from .config import settings
 
 TEMPLATES = Path(__file__).parent / "templates"
 PDF_READER = Path(__file__).with_name("read_pdf.py")
-KINDS = ("habits", "budget", "countdown")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 TIME_LIMIT_S = 10
-# On a Sprite every app runs locked in, because nobody may have read its code yet. It has no network,
-# so it cannot reach Box, Pinecone or the internet. It cannot see other programs or the machine's
-# control socket. The whole disk is read-only except the apps folder, so it cannot change this
-# runtime, which does have a network. And it has no privileges to undo any of that.
+BIGGEST_DATA = 2_000_000
+# An app runs in a room of its own: an empty folder with a copy of the program and its data. Nobody may
+# have read its code yet, so on a Sprite that room is also locked. There is no network, so no Box, no
+# Pinecone and no internet. It cannot see the home folder, other programs or the machine's control
+# socket. The rest of the disk is read-only, so it cannot change this runtime, which does have a
+# network. And it has no privileges to undo any of that.
 LOCKED = (
     "unshare", "--map-root-user", "--net", "--mount", "--pid", "--fork", "--kill-child", "sh", "-c",
-    'mount -t tmpfs none /.sprite && mount -t tmpfs none /proc && mount --bind "$1" "$1" '
-    '&& mount -o remount,bind,ro / && shift '
+    'mount --bind "$1" /mnt && for hidden in "$2" /tmp /.sprite /proc; do '
+    'mount -t tmpfs none "$hidden" || exit 1; done && mount -o remount,bind,ro / && cd /mnt && shift 2 '
     '&& exec setpriv --bounding-set=-all --inh-caps=-all --no-new-privs "$@"', "app")
 _views: dict[str, object] = {}
 testing: set[str] = set()  # apps being tried out right now, with made-up entries in them
@@ -39,11 +42,12 @@ testing: set[str] = set()  # apps being tried out right now, with made-up entrie
 
 class ProgramError(RuntimeError):
     """A program on this computer failed. The message is its own last line of output.
-    `crashed` tells a bug apart from an app politely turning down what was typed."""
+    `crashed` tells a bug apart from an app politely turning down what was typed. `passing` means
+    that trying again may well work."""
 
-    def __init__(self, message: str, crashed: bool = True) -> None:
+    def __init__(self, message: str, crashed: bool = True, passing: bool = False) -> None:
         super().__init__(message)
-        self.crashed = crashed
+        self.crashed, self.passing = crashed, passing
 
 
 class Row(BaseModel):
@@ -131,22 +135,51 @@ def put_back(name: str, text: str | None) -> None:
         path.write_bytes(text.encode())
 
 
+def _keep_data(new: Path, kept: Path) -> None:
+    """Take over the data an app saved. Only its own plain file: a link could point anywhere."""
+    if new.is_symlink() or not new.is_file():
+        return
+    if new.stat().st_size > BIGGEST_DATA:
+        raise ProgramError("it tried to save more than 2 MB")
+    saved = new.read_bytes()
+    if not kept.exists() or kept.read_bytes() != saved:
+        half = kept.with_suffix(".half")
+        half.write_bytes(saved)
+        half.replace(kept)  # so a sudden stop leaves the old data or the new, never a mix
+
+
 async def run(program: Path, *args: str, stdin: str = "") -> object:
     if not program.exists():
         raise ProgramError(f"{program.name} is missing")
 
-    locked = (*LOCKED, str(apps_dir())) if settings.is_sprite and LOCKED \
-        and (program.parent == apps_dir() or program == PDF_READER) else ()
-
-    def go() -> subprocess.CompletedProcess:
+    def go(start: Path | str, folder: Path, *lock: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [*locked, sys.executable, "-X", "utf8", str(program), *args], input=stdin, encoding="utf-8",
-            capture_output=True, timeout=TIME_LIMIT_S, cwd=program.parent)
+            [*lock, sys.executable, "-X", "utf8", str(start), *args], input=stdin, encoding="utf-8",
+            capture_output=True, timeout=TIME_LIMIT_S, cwd=folder)
+
+    def in_a_room() -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory(prefix="room-", ignore_cleanup_errors=True) as name:
+            room, data = Path(name), program.with_suffix(".json")
+            start, is_app = program, program.parent == apps_dir()
+            lock = (*LOCKED, name, str(settings.home)) if settings.is_sprite and LOCKED else ()
+            if is_app:
+                shutil.copyfile(program, room / program.name)
+                if data.exists():
+                    shutil.copyfile(data, room / data.name)
+                start = f"/mnt/{program.name}" if lock else room / program.name
+            done = go(start, room, *lock)
+            if is_app and args and done.returncode == 0:
+                _keep_data(room / data.name, data)
+            return done
 
     try:
-        done = await asyncio.to_thread(go)
+        if program.parent == apps_dir() or program == PDF_READER:
+            done = await asyncio.to_thread(in_a_room)
+        else:
+            done = await asyncio.to_thread(go, program, program.parent)
     except subprocess.TimeoutExpired as exc:
-        raise ProgramError(f"{program.name} took longer than {TIME_LIMIT_S} seconds") from exc
+        raise ProgramError(f"{program.name} took longer than {TIME_LIMIT_S} seconds",
+                           passing=True) from exc
     if done.returncode != 0:
         lines = done.stderr.strip().splitlines()
         raise ProgramError(lines[-1][:300] if lines else f"{program.name} stopped with an error",
@@ -171,6 +204,8 @@ async def view(program: Path, stdin: str = "") -> object:
         try:
             shown = await run(program, stdin=stdin)
         except ProgramError as exc:
+            if exc.passing:
+                raise
             shown = exc
         if now() == key:  # otherwise it changed while it ran, and this belongs to neither version
             if len(_views) > 200:
@@ -224,11 +259,14 @@ def new_file(name: str, example: bool, replace: bool = False) -> Path:
     return path
 
 
+def _from_template(name: str, kind: str) -> str:
+    return (TEMPLATES / f"{kind}.py").read_text("utf-8").replace("__NAME__", name)
+
+
 async def create(name: str, kind: str, example: bool = False, data: dict | None = None) -> dict:
     name = re.sub(r'["\\\r\n]', "", name).strip()[:40]
     path = new_file(name or kind, example, replace=example)
-    code = (TEMPLATES / f"{kind}.py").read_text("utf-8")
-    path.write_text(code.replace("__NAME__", name or kind.title()), "utf-8")
+    path.write_text(_from_template(name or kind.title(), kind), "utf-8")
     if data is not None:
         path.with_suffix(".json").write_text(json.dumps(data), "utf-8")
     return await show(path)
@@ -246,22 +284,29 @@ def delete(slug: str) -> None:
     path.unlink()
 
 
-async def create_examples() -> None:
+async def create_examples(again: bool = False) -> None:
+    """The example apps made from templates. `again` starts them over, but leaves alone any that
+    the owner changed or deleted."""
+    async def put(name: str, kind: str, data: dict) -> None:
+        path = apps_dir() / f"example-{name.lower().replace(' ', '-')}.py"
+        if not again or (path.exists() and path.read_text("utf-8") == _from_template(name, kind)):
+            await create(name, kind, True, data)
+
     today = date.today()
 
     def back(*days: int) -> list[str]:
         return [(today - timedelta(days=d)).isoformat() for d in days]
 
-    await create("Daily habits", "habits", True, {"habits": [
+    await put("Daily habits", "habits", {"habits": [
         {"name": "Read 20 minutes", "days": back(*range(6))},
         {"name": "Walk before lunch", "days": back(0, 1, 2)},
         {"name": "Inbox to zero", "days": back(1, 2)},
     ]})
-    await create("Holiday budget", "budget", True, {"limit": 500, "items": [
+    await put("Holiday budget", "budget", {"limit": 500, "items": [
         {"text": "Alpaca throw", "price": 148}, {"text": "Espresso grinder", "price": 215},
         {"text": "Cedar gift box", "price": 32},
     ]})
-    await create("Coming up", "countdown", True, {"items": [
+    await put("Coming up", "countdown", {"items": [
         {"text": "Lease notice deadline", "due": "2027-01-22"},
         {"text": "Return window closes", "due": "2027-02-07"},
         {"text": "Passport expires", "due": "2027-03-01"},

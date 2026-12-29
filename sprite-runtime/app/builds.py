@@ -106,6 +106,14 @@ class Trial:
                 if exc.crashed:
                     raise ProgramError(f"crashed on the odd input {odd[:20]!r}: {exc}") from exc
         self.passed.append("Survives odd input")
+        self.data.write_text('{"cut off he', "utf-8")
+        try:
+            await self.show()
+        except ProgramError:
+            self.passed.append("Never hides damaged data")
+        else:
+            raise ProgramError("its data file was damaged and it opened as if nothing was wrong, so "
+                               "the next entry would have replaced everything")
 
 
 async def build(new: Build) -> dict:
@@ -123,7 +131,9 @@ async def build(new: Build) -> dict:
         strays = [f for f in before.keys() | after.keys()
                   if f not in own and before.get(f) != after.get(f)]
         if strays:
-            raise ProgramError(f"it changed a file that is not its own: {sorted(strays)[0]}")
+            # Visitors can read how a public app was built, so no name of a private file goes there.
+            raise ProgramError("it changed a file that is not its own"
+                               + ("" if new.example else f": {sorted(strays)[0]}"))
         trial.passed.append("Touches only its own files")
         # The tests used the real data file. The owner gets it back as it was.
         if old_data is None:

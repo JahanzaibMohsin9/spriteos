@@ -25,8 +25,8 @@ export PATH="$HOME/.local/bin:$PATH"; uv sync --frozen --no-dev'
 
 retry() {  # every step here is safe to repeat, so a dropped connection is not the end
   local n
-  for n in 1 2 3 4 5; do "$@" && return; echo "Trying again ($n)"; sleep 5; done
-  return 1
+  for n in $(seq 20); do "$@" && return; echo "Trying again ($n)"; sleep 8; done
+  echo "Gave up. Run this script again to finish."; return 1
 }
 restart() {  # a sleeping Sprite refuses a restart, so wake it first
   flyctl sprites exec -o "$ORG" -s "$1" --no-stdin --no-port-forward -- true &&

@@ -163,13 +163,13 @@ async def test_claude_can_be_lent_and_taken_away(tmp_path, capsys, monkeypatch):
 
 async def test_visitors_never_see_a_lesson_from_a_private_build(site):
     builder = site("good")[-1]
-    build = {"state": "done", "learned": None, "lessons": []}
+    build = {"id": "x", "state": "done", "learned": None, "lessons": []}
     builds = [build | {"public": True, "lessons": ["open", "private"]},
               build | {"public": True, "learned": "open"},
               build | {"public": False, "learned": "private"}]
     builder._builds = builds
     assert [b["lessons"] for b in builder.seen_by(owner=False)] == [["open"], []]
-    assert builder.seen_by(owner=True) == builds
+    assert builder.seen_by(owner=True) == [b | {"replays": 0} for b in builds]
 
 
 async def test_who_may_build_and_when(site):
@@ -225,7 +225,7 @@ def shipped(tmp_path, monkeypatch):
         build = {"id": "1", "name": "Water", "slug": "water", "state": "done", "public": False,
                  "checks": PLAN["checks"], "lessons": [], "learned": None, "started": 1.0}
         (folder / "1-water.json").write_text(json.dumps(
-            {"build": build, "entries": ["2 glasses"], "code": code}))
+            {"build": build, "entries": ["2 glasses"], "code": code, "failed": ["bad one"]}))
         monkeypatch.setattr("app.builder.SHIPPED", folder)
     return put
 
@@ -275,6 +275,7 @@ async def test_once_a_day_it_saves_and_reads_everything_by_itself(site):
     with pytest.raises(RuntimeFailed, match="Box is down"):
         await daily.run()
     assert daily.due()  # so it tries again
+    assert await daily._machine.list_saves() == []  # and saves nothing until it can work
     state["documents_error"] = None
     await daily.run()
     assert not daily.due()
@@ -284,6 +285,48 @@ async def test_once_a_day_it_saves_and_reads_everything_by_itself(site):
     assert any(s["comment"] == "Daily save point" for s in await daily._machine.list_saves())
     daily.last["day"] = "2026-01-01"
     assert daily.due()
+
+
+async def test_anyone_can_run_a_failed_try_again_and_it_always_goes_back(site, shipped):
+    shipped("good")
+    client, computer, _, seen, builder = site()
+    await builder.install_shipped()
+    build, = (await client.get("/api/state")).json()["builds"]
+    assert build["replays"] == 1
+    before = {p: p.read_text() for p in computer.home.rglob("*") if p.is_file()}
+    again = await client.post(f"/api/builds/{build['id']}/again", json={"attempt": 0})
+    assert again.status_code == 200, again.text
+    assert again.json()["error"] == "it forgot" and again.json()["rewind"]["verified"]
+    assert [b for p, b in seen if p == "/builds"][-1]["code"] == "bad one"
+    assert {p: p.read_text() for p in computer.home.rglob("*") if p.is_file()} == before
+    assert len((await client.get("/api/state")).json()["builds"]) == 1
+    for path, attempt in ((f"/api/builds/{build['id']}/again", 1), ("/api/builds/x/again", 0)):
+        assert (await client.post(path, json={"attempt": attempt})).status_code == 404
+
+
+async def test_a_private_failure_cannot_be_run_by_visitors(site):
+    client, _, _, _, _ = site("bad one", "good one")
+    await signed_in(client)
+    await client.post("/api/builds", json={"request": "Count my glasses of water"})
+    build = await finished(client)
+    assert build["replays"] == 1
+    await client.delete("/api/session")
+    assert (await client.post(f"/api/builds/{build['id']}/again", json={})).status_code == 404
+
+
+async def test_each_day_shipped_apps_start_over_unless_the_owner_changed_them(site, shipped):
+    shipped("good")
+    client, computer, _, _, builder = site()
+    data = computer.home / "apps" / "water.json"
+    data.write_text("two glasses")
+    await builder.install_shipped()
+    data.write_text("a visitor's ticks")
+    await builder.reset_shipped()
+    assert data.read_text() == "two glasses"
+    (computer.home / "apps" / "water.py").write_text("the owner's version")
+    data.write_text("the owner's entries")
+    await builder.reset_shipped()
+    assert data.read_text() == "the owner's entries"
 
 
 async def test_a_reply_is_only_a_draft_and_only_for_the_owner(site):

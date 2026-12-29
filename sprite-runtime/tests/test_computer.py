@@ -217,6 +217,13 @@ async def test_a_new_day_puts_the_examples_back_but_never_adds_any(call):
     assert (await call("GET", "/files")).json() != before
     assert (await call("POST", "/examples/refresh")).json() == {"examples": True, "documents": 1}
     assert (await call("GET", "/files")).json() == before
+    mine = before["apps/example-holiday-budget.py"] + "# my own change\n"
+    await call("POST", "/files", {"name": "apps/example-holiday-budget.py", "text": mine})
+    await call("DELETE", "/apps/example-coming-up")
+    await call("POST", "/examples/refresh")
+    after = (await call("GET", "/files")).json()
+    assert after["apps/example-holiday-budget.py"] == mine
+    assert "apps/example-coming-up.py" not in after
 
 
 async def test_the_owners_own_letters_are_not_searched_for_deadlines(call):

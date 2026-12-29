@@ -33,6 +33,9 @@ class Builder:
     def __init__(self, machine: Machine, writer: Writer) -> None:
         self._machine, self.writer = machine, writer
         self._file = machine.data / "builds.json"
+        self._shipped = machine.data / "shipped.json"
+        self._failed = machine.data / "failed"  # the code of each try that failed, per build
+        self._failed.mkdir(exist_ok=True)
         self._builds: list[dict] = Machine._read(self._file, [])
         self._task: asyncio.Task | None = None
 
@@ -56,11 +59,15 @@ class Builder:
 
     def seen_by(self, owner: bool) -> list[dict]:
         """Visitors see public builds, and of the lessons used only those a public build taught."""
+        def replays(build: dict) -> dict:
+            kept = 0 if build.get("change") else len(
+                Machine._read(self._failed / f"{build['id']}.json", []))
+            return build | {"replays": kept}
         if owner:
-            return self._builds
+            return [replays(b) for b in self._builds]
         public = [b for b in self._builds if b["public"]]
         taught = {b["learned"] for b in public}
-        return [b | {"lessons": [x for x in b["lessons"] if x in taught]} for b in public]
+        return [replays(b) | {"lessons": [x for x in b["lessons"] if x in taught]} for b in public]
 
     @property
     def busy(self) -> bool:
@@ -156,8 +163,25 @@ class Builder:
             machine.note("Undid a build that failed its test", save=build["save"],
                          ms=attempt["rewind"]["total_ms"])
             failures.append({"code": wrote["code"], "error": result["error"]})
+            self._keep_failed(build["id"], [f["code"] for f in failures])
         self._set(build, "failed", error=f"It still failed after {TRIES} tries. "
                                          "Nothing on the computer has changed.")
+
+    def _keep_failed(self, build_id: str, codes: list[str]) -> None:
+        (self._failed / f"{build_id}.json").write_text(json.dumps(codes), "utf-8")
+
+    async def rehearse(self, build_id: str, attempt: int, owner: bool) -> dict:
+        """Run a try that failed once more. Everything happens now, except that Claude's code is
+        the one it wrote then."""
+        build = next((b for b in self.seen_by(owner) if b["id"] == build_id), None)
+        codes = Machine._read(self._failed / f"{build['id']}.json", []) if build else []
+        if not build or build.get("change") or not 0 <= attempt < len(codes):
+            raise RuntimeFailed(404, "That try was not kept.")
+        if self.busy:
+            raise RuntimeFailed(409, "Claude is building something right now. Try again later.")
+        return await self._machine.rehearse({
+            "name": build["name"], "code": codes[attempt], "checks": build["checks"],
+            "example": True})
 
     async def install_shipped(self) -> None:
         """The example apps Claude wrote come with this code, with the record of their build.
@@ -165,8 +189,7 @@ class Builder:
         They get no special treatment here. This computer is saved, runs the same checks itself,
         and is rewound if one fails, and only then does an app and its record appear.
         """
-        done_file = self._machine.data / "shipped.json"
-        done = Machine._read(done_file, [])
+        done = Machine._read(self._shipped, {})
         for file in sorted(SHIPPED.glob("*.json")):
             if file.stem in done or self.busy:
                 continue
@@ -182,13 +205,29 @@ class Builder:
                 build |= {"slug": result["slug"], "public": True, "installed": {
                     "at": time.time(), "seconds": round(time.time() - started, 1),
                     "checks": len(build["checks"])}}
+                self._keep_failed(build["id"], item["failed"])
                 self._builds = [build, *self._builds][:_KEEP]
                 self._keep()
+                files = await self._machine.ask("GET", "/files", role="owner")
+                done[file.stem] = {"slug": result["slug"],
+                                   "data": files.get(f"apps/{result['slug']}.json")}
                 self._machine.note(f"Tested {build['name']}, an app Claude wrote, and kept it")
             else:
                 log.error("the example app %s failed here: %s", file.stem, result["error"])
-            done.append(file.stem)
-            done_file.write_text(json.dumps(done), "utf-8")
+                done[file.stem] = None
+            self._shipped.write_text(json.dumps(done), "utf-8")
+
+    async def reset_shipped(self) -> None:
+        """Start those apps over with their first entries, unless the owner changed or deleted one."""
+        files = await self._machine.ask("GET", "/files", role="owner")
+        for name, start in Machine._read(self._shipped, {}).items():
+            file = SHIPPED / f"{name}.json"
+            if start and file.exists():
+                app = f"apps/{start['slug']}"
+                same = files.get(f"{app}.py") == json.loads(file.read_text("utf-8"))["code"]
+                if same and files.get(f"{app}.json") != start["data"]:
+                    await self._machine.change(
+                        "POST", "/files", {"name": f"{app}.json", "text": start["data"]})
 
     # Memory helps, but a build never fails because of it.
 
