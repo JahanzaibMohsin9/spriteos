@@ -206,8 +206,16 @@ class Machine:
                                   finished_at=time.time())
 
     def _schedule_rewind(self, after_s: float) -> None:
+        due = time.time() + after_s
+
         async def later() -> None:
-            await asyncio.sleep(after_s)
+            try:
+                await self.saves.stay_awake(after_s + _BACK_ONLINE_S)
+            except SaveError:
+                log.exception("could not stay awake; the rewind may wait for the next visitor")
+            # By the clock, in short steps: after a sleep this notices at once that it is late.
+            while (left := due - time.time()) > 0:
+                await asyncio.sleep(min(left, 1))
             try:
                 await self.rewind_demo()
             except Exception:

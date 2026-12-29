@@ -23,14 +23,19 @@ install='set -e; cd "$1"; mkdir -p .new .old/$$; tar xzf /tmp/deploy.tgz -C .new
 for f in $(ls .new); do if [ -e "$f" ]; then mv "$f" .old/$$/; fi; mv ".new/$f" "$f"; done
 export PATH="$HOME/.local/bin:$PATH"; uv sync --frozen --no-dev'
 
+retry() {  # every step here is safe to repeat, so a dropped connection is not the end
+  local n
+  for n in 1 2 3 4 5; do "$@" && return; echo "Trying again ($n)"; sleep 5; done
+  return 1
+}
 send() {  # sprite, archive, folder
-  flyctl sprites exec -o "$ORG" -s "$1" --no-stdin --no-port-forward \
+  retry flyctl sprites exec -o "$ORG" -s "$1" --no-stdin --no-port-forward \
     --file "$2:/tmp/deploy.tgz" -- bash -c "$install" install "$3"
 }
 send "$CONTROL" "$work/control.tgz" "$CONTROL_DIR"
-flyctl sprites exec -o "$ORG" -s "$CONTROL" --no-stdin --no-port-forward -- bash -c \
+retry flyctl sprites exec -o "$ORG" -s "$CONTROL" --no-stdin --no-port-forward -- bash -c \
   "printf '#!/bin/bash\ncd $CONTROL_DIR && exec .venv/bin/python -m app.owner\n' > $CONTROL_DIR/set-owner-key"
-flyctl sprites services restart http -o "$ORG" -s "$CONTROL"
+retry flyctl sprites services restart http -o "$ORG" -s "$CONTROL"
 send "$PERSONAL" "$work/runtime.tgz" "$RUNTIME_DIR"
-flyctl sprites services restart http -o "$ORG" -s "$PERSONAL"
+retry flyctl sprites services restart http -o "$ORG" -s "$PERSONAL"
 echo "Deployed. Check it with: python scripts/judge_verify.py https://<the control Sprite's address>"

@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     sprites_api: str = Field("https://api.sprites.dev", alias="SPRITES_API_BASE")
     sprites_api_version: str = Field("2026-12-01", alias="SPRITES_API_VERSION")
     sprites_token: SecretStr = Field(SecretStr(""), alias="SPRITES_CONTROL_TOKEN")
+    # The Sprite this control plane itself runs on, so it can ask to stay awake.
+    control_name: str = Field("spriteos-control", alias="CONTROL_SPRITE_NAME")
     # What the owner types to sign in. `python -m app.owner` stores a hash instead of using this.
     # With neither, a deployed site is view-only for everyone.
     owner_key: SecretStr = Field(SecretStr(""), alias="OWNER_KEY")

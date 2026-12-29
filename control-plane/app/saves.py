@@ -27,10 +27,12 @@ class Saves(Protocol):
     async def create(self, comment: str) -> str: ...
     async def list(self) -> list[dict]: ...
     async def restore(self, save_id: str) -> None: ...
+    async def stay_awake(self, seconds: float) -> None: ...
 
 
 class SpriteSaves:
     def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
+        self._keep_awake = f"{settings.sprites_api}/v1/sprites/{settings.control_name}/keep-awake"
         self._http = httpx.AsyncClient(
             base_url=f"{settings.sprites_api}/v1/sprites/{settings.sprite_name}", timeout=90,
             transport=transport, headers={
@@ -74,6 +76,12 @@ class SpriteSaves:
             raise SaveError("the restore ended without confirming that it finished")
 
 
+    async def stay_awake(self, seconds: float) -> None:
+        """Hold the Sprite this runs on awake. It sleeps when no request is open, and a sleeping
+        Sprite's timers stand still, so a promised rewind would not happen."""
+        await self._call("POST", self._keep_awake, {"duration_ms": round(seconds * 1000)})
+
+
 class LocalSaves:
     def __init__(self, settings: Settings) -> None:
         self._home, self._folder = settings.local_home, settings.data / "saves"
@@ -105,6 +113,10 @@ class LocalSaves:
                     raise
                 time.sleep(0.1)
         shutil.copytree(saved, self._home)
+
+
+    async def stay_awake(self, seconds: float) -> None:
+        pass
 
 
 def make_saves(settings: Settings) -> Saves:

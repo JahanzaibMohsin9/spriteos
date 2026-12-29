@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import time
 
 import httpx
 import pytest
@@ -173,6 +174,22 @@ async def test_it_rewinds_by_itself(make):
     assert machine.demo["phase"] == "done" and (computer.home / "rules.py").read_text() == "fine"
 
 
+async def test_it_stays_awake_for_the_rewind_and_catches_up_after_a_sleep(make, monkeypatch):
+    client, computer, machine = make()
+    held = []
+
+    async def stay_awake(seconds):
+        held.append(seconds)
+    monkeypatch.setattr(machine.saves, "stay_awake", stay_awake)
+    await client.post("/api/demo/break")
+    await asyncio.sleep(0.05)
+    assert held == [120]
+    real = time.time
+    monkeypatch.setattr("app.machine.time.time", lambda: real() + 600)  # slept for ten minutes
+    await asyncio.sleep(1.5)
+    assert machine.demo["phase"] == "done" and (computer.home / "rules.py").read_text() == "fine"
+
+
 async def test_it_recovers_if_the_control_plane_restarts_while_broken(make):
     client, computer, machine = make()
     await client.post("/api/demo/break")
@@ -245,3 +262,9 @@ async def test_sprite_save_points_use_the_real_api_and_notice_late_failures():
     with pytest.raises(SaveError, match="without confirming"):
         await saves.restore(made)
     assert [s["id"] for s in await saves.list()] == ["save-2", "save-1"]
+
+
+async def test_staying_awake_holds_the_control_sprite_not_the_personal_one():
+    saves, seen = sprite_saves(httpx.Response(200, json={"keep_awake_until_ms": 1}))
+    await saves.stay_awake(120)
+    assert seen == [("POST", "/v1/sprites/spriteos-control/keep-awake", {"duration_ms": 120000})]
