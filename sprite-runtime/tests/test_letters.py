@@ -70,7 +70,7 @@ async def test_a_used_up_model_hands_over_and_the_next_one_keeps_the_letter(desk
     desk.thoughts = [[("ask_owner", {"question": "Is this yours?"})], ["Asked."]]
     done = (await call("POST", "/letters", {"text": "hello"})).json()
     assert done["model"] == letters.MODELS[1]
-    assert [m for m, _ in desk.asked] == [letters.MODELS[0], letters.MODELS[1], letters.MODELS[1]]
+    assert [m for m, _ in desk.asked] == [letters.MODELS[0]] * 2 + [letters.MODELS[1]] * 2
 
 
 async def test_it_says_so_when_there_is_no_free_amount_left_or_no_gemini(desk, call):

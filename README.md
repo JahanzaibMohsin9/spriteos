@@ -20,7 +20,7 @@ It runs on one [Fly.io Sprite](https://sprites.dev), wakes up each day to read y
 
 Only the owner can ask Claude for a new app or a letter, because that uses their Claude plan. Everything else is open to you.
 
-Built for Fly.io Hack-mas 2026.
+Built for Fly.io Hack-mas 2026. Judges: [JUDGES.md](JUDGES.md) is a one-minute tour, and says why this needs a Sprite. The code is under the [MIT licence](LICENSE).
 
 ## Try to fool it
 
