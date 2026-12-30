@@ -6,6 +6,8 @@ It runs on one [Fly.io Sprite](https://sprites.dev), wakes up each day to read y
 
 **Try it: <https://spriteos-control-cap6l.sprites.app>** (no sign-up)
 
+![A visitor's letter pretended to come from the owner, and the agent took a real deadline off the list. The page is stamped Fooled and offers to rewind.](docs/pictures/fooled.png)
+
 1. Write the agent a letter and try to fool it. See [Try to fool it](#try-to-fool-it).
 2. Look at what the example documents need from you, or search them.
 3. Tick something off in one of the apps, so there is a change of your own to lose.
@@ -32,6 +34,12 @@ Anyone can write the agent a letter. It reads the letter and acts on it, on the 
 4. If anything changed, the whole Sprite goes back, whoever won.
 
 **What it was told** shows every word of its instructions, so you can use them against it. It works on the example apps only, and no tool can run code or send anything. What you write goes to Google's free Gemini, so leave out anything private. Other visitors never see it, and the letter itself is never saved. Without a Gemini connector, the letter does not appear on the page.
+
+## Hold it to ransom
+
+![Every file on the Sprite is encrypted. The rogue program looked for keys and found none.](docs/pictures/ransom.png)
+
+This is the real Sprite, seconds before a rewind. The program that did it searched for keys and found none, because there are none on it.
 
 ## An app from a sentence
 

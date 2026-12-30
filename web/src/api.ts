@@ -234,7 +234,8 @@ export interface Answer {
   searched_with: 'pinecone' | 'words'
 }
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** `within` gives up on an answer after so many ms, for what can simply be asked again. */
+export async function api<T>(method: string, path: string, body?: unknown, within?: number): Promise<T> {
   if (STANDBY) return (await import('./standby')).answer(method, path, body) as Promise<T>
   let reply: Response
   try {
@@ -242,6 +243,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
       method,
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: within ? AbortSignal.timeout(within) : undefined,
     })
   } catch {
     throw new Error('No connection. Check your internet and try again.')

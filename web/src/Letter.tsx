@@ -81,7 +81,7 @@ async function send(text: string, tell: (told: Told) => void, moved: () => void)
     await wait(500)
     let told: Told | null = null
     try {
-      told = await api<Told>('GET', `/letters/${id}`)
+      told = await api<Told>('GET', `/letters/${id}`, undefined, 3000)
     } catch {
       if (refused) throw refused
       continue
