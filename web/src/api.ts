@@ -1,3 +1,6 @@
+/** Built as the stand-by copy: every answer is a recording of the live site, and it says so. */
+export const STANDBY = import.meta.env.VITE_STANDBY === '1'
+
 export type Fact =
   | { kind: 'rise'; percent: number; before: number | null; after: number | null }
   | { kind: 'date'; label: string; due: string }
@@ -232,6 +235,7 @@ export interface Answer {
 }
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (STANDBY) return (await import('./standby')).answer(method, path, body) as Promise<T>
   let reply: Response
   try {
     reply = await fetch(`/api${path}`, {

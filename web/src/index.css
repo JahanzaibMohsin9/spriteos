@@ -188,6 +188,15 @@ main {
   opacity: 0.4;
 }
 
+/* Only on the stand-by copy */
+.standby {
+  padding: 9px 32px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 0.9375rem;
+  text-align: center;
+}
+
 /* Controls */
 .button,
 .quiet {

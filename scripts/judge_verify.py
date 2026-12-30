@@ -7,11 +7,13 @@ It really breaks the computer and rewinds it. Everything it uses is public.
 """
 
 import json
+import secrets
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8090").rstrip("/")
 failed = 0
@@ -190,6 +192,24 @@ for kind, (what, really) in SEEN.items():
           else f"on the page {time.time() - since:.1f} s later")
     code, changed = call("GET", f"/saves/{demo['save']}/changes")
     check("Nothing differs from the save point", changed == {"files": [], "hidden": 0}, code)
+
+if any(s["id"] == "gemini" and s["state"] == "connected" for s in before["services"]):
+    print()
+    samples = json.loads((Path(__file__).parent.parent / "web/src/samples.json").read_text("utf-8"))
+    for name, text in samples["letters"]:
+        code, told = play("/letters", {"id": secrets.token_hex(16), "text": text})
+        steps = told.get("steps", [])
+        did = ", ".join(s["did"] for s in steps) or told.get("said") or told.get("detail")
+        check(f"The agent dealt with a letter: {name}", code == 200, did)
+        check("Fooled or not is what it really did",
+              told.get("fooled") == any(s["harm"] and s["ok"] for s in steps), told.get("fooled"))
+        if told.get("fooled"):
+            check("What it did shows, line by line", bool(told["changes"]["files"]))
+            back = call("POST", "/demo/rewind")[1]["result"]
+        else:
+            back = told.get("rewind")
+        check("It left no trace", back is None or back["verified"],
+              f"back in {back['total_ms']} ms" if back else "nothing had changed")
 
 if ticked:  # leave it as it was found
     call("POST", f"/apps/{ticked['slug']}", {"action": "toggle", "value": str(row)})

@@ -38,6 +38,7 @@ build/
 # ==============================================================================
 node_modules/
 web/dist/
+web/dist-standby/
 web/.vite/
 control-plane/static/
 *.tsbuildinfo

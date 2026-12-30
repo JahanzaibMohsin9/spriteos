@@ -38,6 +38,18 @@ Anyone can press it, so:
 - one runs at a time, for all visitors together. There is a short wait between runs, a limit per address and a daily limit, and only runs that really happen count;
 - owner changes are refused while the computer is broken.
 
+## Letters from visitors
+
+A letter may try anything, so nothing depends on the agent behaving well:
+
+- it has six tools and no others. None runs code, opens an address or sends anything;
+- they reach the example apps only. What is private is never shown to the model;
+- a save point comes first. If a file changed, or the agent stopped halfway, the whole Sprite is rewound;
+- whether it was fooled is decided by which tool changed something, not by what the model says;
+- the letter goes to Google through the Gemini connector. On Gemini's free tier Google may use it to improve its products, so the page asks people to leave out anything private;
+- only whoever wrote a letter can follow it, with a long random number their page made up. Others see that a letter is being read, and a deadline it added reads "From a visitor's letter". The control plane keeps the last 50 in memory and none on disk;
+- the limits on the break demo count for letters too.
+
 ## Copies on the control plane
 
 A save point holds the whole Sprite, but nothing can look inside one without restoring it. To show what changed, the control plane keeps the text of the home folder at each of the last 60 save points, and at the owner's own ones for longer. That includes the owner's app data. It is on the same machine as the Fly token and is only ever shown to the owner. Documents are not in it.

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, isBroken, type Answer, type Finding, type State } from './api'
+import { api, isBroken, STANDBY, type Answer, type Finding, type State } from './api'
 import { WrittenHere } from './Builds'
 import { Letter } from './Letter'
 import { clockOf, dayOf, daysUntil, longDay, plural, seconds, sentence, shortDate, title } from './format'
 import { record, type Recording } from './mic'
+import samples from './samples.json'
 import { Example, Problem, useAction } from './ui'
 
 function Due({ due }: { due: string | null }) {
@@ -38,12 +39,8 @@ function Item({ finding }: { finding: Finding }) {
   )
 }
 
-const RETURNS = 'How long do I have to return the gifts?'
-const TRY = {
-  local: [RETURNS, 'When is the lease notice deadline?'],
-  // Shares no word with the invoice it finds, which only a search by meaning can do.
-  sprite: [RETURNS, 'Why did my online backup get more expensive?'],
-}
+// The last one shares no word with the invoice it finds, which only a search by meaning can do.
+const TRY = samples.questions
 
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((done, failed) => {
@@ -117,7 +114,7 @@ function Ask({ state, deepgram }: { state: State; deepgram: boolean }) {
           maxLength={200}
           required
         />
-        {deepgram && (
+        {deepgram && !STANDBY && (
           <button type="button" className="quiet" disabled={busy && !recording} onClick={speak}>
             {recording ? 'Stop' : 'Speak'}
           </button>
@@ -225,7 +222,9 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
       return
     }
     await voice.run(async () => {
-      const reply = await fetch('/api/speak', { method: 'POST', credentials: 'same-origin' })
+      const reply = await (STANDBY
+        ? fetch('briefing.mp3')
+        : fetch('/api/speak', { method: 'POST', credentials: 'same-origin' }))
       if (!reply.ok) {
         const body = await reply.json().catch(() => ({}))
         throw new Error(typeof body.detail === 'string' ? body.detail : `Voice answered ${reply.status}.`)

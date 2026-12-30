@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, isReading, type Demo, type State } from './api'
+import { api, isReading, STANDBY, type Demo, type State } from './api'
 import { Apps } from './Apps'
 import { isBusy } from './Builds'
 import { Connections } from './Connections'
 import { Deck } from './Deck'
 import { Documents } from './Documents'
 import { Home } from './Home'
+import { StandbyNote } from './StandbyNote'
 import { Dialog, Problem, useAction } from './ui'
 
 const PAGES = [
@@ -155,9 +156,10 @@ export default function App() {
 
   return (
     <>
+      {STANDBY && <StandbyNote />}
       <header className="top" data-old={outdated || undefined}>
         <a className="brand" href="#/">
-          <img src="/icon.svg" alt="" width="26" height="26" />
+          <img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" width="26" height="26" />
           SpriteOS
         </a>
         <nav aria-label="Pages">

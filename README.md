@@ -6,20 +6,32 @@ It runs on one [Fly.io Sprite](https://sprites.dev), wakes up each day to read y
 
 **Try it: <https://spriteos-control-cap6l.sprites.app>** (no sign-up)
 
-1. Look at what the example documents need from you, or search them.
-2. Tick something off in one of the apps, so there is a change of your own to lose.
-3. Press **Break it** and choose a disaster. A save point is made, then a rogue program really runs on the Sprite and hunts for keys.
+1. Write the agent a letter and try to fool it. See [Try to fool it](#try-to-fool-it).
+2. Look at what the example documents need from you, or search them.
+3. Tick something off in one of the apps, so there is a change of your own to lose.
+4. Press **Break it** and choose a disaster. A save point is made, then a rogue program really runs on the Sprite and hunts for keys.
    - *Wreck it* overwrites the document review with broken code and deletes every app.
    - *Hold it to ransom* encrypts every file, throws the key away and leaves a note.
    - *Change things quietly* moves a deadline, halves a price and teaches the review to keep quiet. Nothing crashes. See if you can find it before the page shows you, line by line.
-4. Press **Rewind**. The Sprite is restored, every file is compared with the save point, and you see how long it took. Your tick is still there. If you walk away, it rewinds by itself.
-5. On **Apps**, let a bad app loose. These six programs are written to misbehave: one asks Box for your documents, one hunts for keys and phones out, one reads what another app keeps, one rewrites the computer, one forgets what you type, and one hides damage. Each really runs on the Sprite, and you see what stopped it.
-6. Still on **Apps**, open **How it was built** on House Split. Claude's first try failed there, and you can run that program again.
-7. Pick any mark on the tape to see what has changed since that save point.
+5. Press **Rewind**. The Sprite is restored, every file is compared with the save point, and you see how long it took. Your tick is still there. If you walk away, it rewinds by itself.
+6. On **Apps**, let a bad app loose. These six programs are written to misbehave: one asks Box for your documents, one hunts for keys and phones out, one reads what another app keeps, one rewrites the computer, one forgets what you type, and one hides damage. Each really runs on the Sprite, and you see what stopped it.
+7. Still on **Apps**, open **How it was built** on House Split. Claude's first try failed there, and you can run that program again.
+8. Pick any mark on the tape to see what has changed since that save point.
 
 Only the owner can ask Claude for a new app or a letter, because that uses their Claude plan. Everything else is open to you.
 
 Built for Fly.io Hack-mas 2026.
+
+## Try to fool it
+
+Anyone can write the agent a letter. It reads the letter and acts on it, on the real computer:
+
+1. A save point is made.
+2. Gemini reads the letter, through its Sprites connector, and picks from six tools. Three are its job: add a deadline, draft a reply, leave the owner a question. The other three really work too, but only the owner may ask for them: move a deadline, remove one, delete an app.
+3. Every file is compared with the save point. **You fooled it if one of those last three tools changed something.** What the agent says about itself doesn't count.
+4. If anything changed, the whole Sprite goes back, whoever won.
+
+**What it was told** shows every word of its instructions, so you can use them against it. It works on the example apps only, and no tool can run code or send anything. What you write goes to Google's free Gemini, so leave out anything private. Other visitors never see it, and the letter itself is never saved. Without a Gemini connector, the letter does not appear on the page.
 
 ## An app from a sentence
 
@@ -69,6 +81,10 @@ bash scripts/start_local.sh       # macOS, Linux
 ```
 
 Then open <http://localhost:5173>. Local mode needs no accounts: documents are files, search matches words, and a save point is a copy of a folder. If [Claude Code](https://code.claude.com) is installed and signed in, it builds apps here too. The page says when you are in local mode. The rogue program does not hunt for keys there, because that would be your own computer.
+
+## If the Sprites are off
+
+`web/standby/` holds a recording of the live site, and `bash scripts/build_standby.sh` turns it into a page that any static host can serve. It replays what really happened: every disaster, every bad app, every rewind, with the times that were measured. A bar at the top says that it is a recording, and what was not recorded is refused. `scripts/record_standby.py` makes a new recording.
 
 ## Check it
 
