@@ -85,7 +85,7 @@ async def test_nothing_is_pretended_when_a_service_is_missing(on_sprite, call):
     assert saved.status_code == 409 and "box is not connected" in saved.json()["detail"]
     state = (await call("GET", "/state")).json()
     assert {s["id"]: s["state"] for s in state["services"]} == {
-        "box": "missing", "pinecone": "connected", "deepgram": "missing"}
+        "box": "missing", "pinecone": "connected", "deepgram": "missing", "gemini": "missing"}
     assert state["documents"] == [] and "not connected" in state["documents_error"]
     assert [c for c in state["calls"] if c["service"] == "box"] == []
 

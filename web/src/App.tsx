@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { api, type Demo, type State } from './api'
+import { api, isReading, type Demo, type State } from './api'
 import { Apps } from './Apps'
 import { isBusy } from './Builds'
 import { Connections } from './Connections'
@@ -143,7 +143,9 @@ export default function App() {
   const outdated = state?.stale || state?.restoring || phase === 'rewinding'
   const [mood, words] = offline
     ? ['off', 'No connection']
-    : phase === 'broken' || phase === 'breaking'
+    : state && isReading(state) && !state.restoring
+      ? ['wait', 'Reading a letter']
+    : phase === 'broken' || (phase === 'breaking' && !state?.restoring)
       ? ['bad', 'Broken']
       : phase === 'rewinding' || state?.restoring
         ? ['wait', 'Rewinding']

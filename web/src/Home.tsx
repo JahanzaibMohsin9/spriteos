@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, isBroken, type Answer, type Finding, type State } from './api'
 import { WrittenHere } from './Builds'
+import { Letter } from './Letter'
 import { clockOf, dayOf, daysUntil, longDay, plural, seconds, sentence, shortDate, title } from './format'
 import { record, type Recording } from './mic'
 import { Example, Problem, useAction } from './ui'
@@ -246,11 +247,13 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
       await audio.play()
     })
   }
+  const reads = Boolean(computer?.services.some((s) => s.id === 'gemini' && s.state === 'connected'))
   const nothing =
     !apps.length && !computer?.documents.length && !computer?.documents_loading
   const broken = isBroken(state)
   return (
     <main className="home">
+      <div className="front" data-letter={reads || undefined}>
       {role === 'visitor' ? (
         <div className="lead">
           <h1>A personal agent you’re allowed to break</h1>
@@ -278,6 +281,8 @@ export function Home({ state, refresh }: { state: State; refresh: () => Promise<
           </p>
         </div>
       )}
+      {reads && <Letter state={state} refresh={refresh} />}
+      </div>
       {nothing && !broken && !computer?.documents_error ? (
         role === 'owner' ? (
           <Start refresh={refresh} />

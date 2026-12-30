@@ -22,6 +22,7 @@ _BACK_ONLINE_S = 60
 _SAVES_TTL_S = 60
 _KNOCK_S = 8
 _LOOK_S = 20  # waking a sleeping Sprite takes a few seconds of this
+_DIARY = "example-coming-up"  # the one app a letter can add something to
 _CHECK_S = 3  # a request that lands in the middle of a restart can hang, so do not wait for it
 
 
@@ -53,6 +54,7 @@ class Machine:
         self._activity = settings.data / "activity.json"
         self._demo_file = settings.data / "demo.json"
         self._record = settings.data / "record.json"
+        self._letters = settings.data / "letters.json"  # only how many, never what they said
         self._listed: tuple[float, list[dict]] | None = None
         self.last_play = 0.0  # when a visitor last had the computer rewound
         self.demo: dict = self._read(self._demo_file, {"phase": "idle"})
@@ -226,6 +228,8 @@ class Machine:
         """What is different now, compared with a save point. This only looks."""
         if save_id not in {s["id"] for s in await self.list_saves()}:
             raise RuntimeFailed(404, "That save point does not exist.")
+        if self._has_letter():
+            raise RuntimeFailed(409, "A visitor's letter is being dealt with. Try again soon.")
         return changes.compare(self._copy(save_id), await self.ask("GET", "/files", role="owner"))
 
     async def bring_back(self, save_id: str, name: str) -> dict:
@@ -413,6 +417,104 @@ class Machine:
                 phase="broken", save=save_id, report=report,
                 rewinds_at=time.time() + self._settings.demo_rewind_after_s)
 
+    async def read_letter(self, text: str, told: dict) -> None:
+        """Let the agent deal with a letter anybody may have written, and undo whatever it did.
+
+        `told` belongs to whoever wrote it, and is filled in as things happen. Everybody else only
+        learns that a letter is being read: what a stranger typed is not for other visitors."""
+        async with self._lock:
+            self._must_be_whole()
+            save_id = await self._save_or_reuse("Before reading a letter")
+            before, report = self._copy(save_id), {"kind": "letter", "damage": []}
+            self._set_demo(phase="breaking", save=save_id, report=report)
+            self._schedule_rewind(self._settings.demo_rewind_after_s)
+            told["state"] = "reading"
+            following = asyncio.create_task(self._follow(told))
+            try:
+                done = await self.ask("POST", "/letters", {"text": text}, role="owner")
+                following.cancel()
+                told |= done | {"state": "checking"}
+                after = await self.ask("GET", "/files", role="owner")
+            except Exception:
+                following.cancel()
+                if await self._untouched(before):
+                    self._timer.cancel()
+                    self._set_demo(phase="idle")
+                else:
+                    self._put_right(save_id, 0)
+                raise
+            found = changes.compare(before, after)
+            told["changes"] = changes.seen_by(found, False)
+            self._count_letter(done["fooled"])
+            if done["fooled"]:
+                self._count()
+                self.note("A letter fooled the agent")
+                report["damage"] = [s["did"] for s in done["steps"] if s["harm"]]
+                left = self._settings.demo_rewind_after_s
+                self._set_demo(phase="broken", save=save_id, report=report,
+                               rewinds_at=time.time() + left)
+                self._schedule_rewind(left)
+                told["state"] = "done"
+                return
+            self.note("The agent read a letter")
+            if found:  # it only did its job, but the next visitor gets a clean computer too
+                told["state"] = "rewinding"
+                try:
+                    told["rewind"] = await self._rewind(save_id)
+                except Exception:
+                    self._put_right(save_id, 5)
+                    raise
+            self._timer.cancel()
+            self._set_demo(phase="idle")
+            self.last_play = time.time()
+            told["state"] = "done"
+        await self.stay_awake(0)
+
+    async def _untouched(self, before: dict) -> bool:
+        try:
+            return await self.ask("GET", "/files", role="owner") == before
+        except RuntimeFailed:
+            return False
+
+    async def _follow(self, told: dict) -> None:
+        while True:
+            await asyncio.sleep(0.6)
+            with contextlib.suppress(RuntimeFailed):
+                told["steps"] = (await self.ask("GET", "/letters/now", role="owner",
+                                                timeout=_CHECK_S))["steps"]
+
+    def _has_letter(self) -> bool:
+        return self.is_broken() and (self.demo.get("report") or {}).get("kind") == "letter"
+
+    def letters(self) -> dict:
+        return self._read(self._letters, {"read": 0, "fooled": 0})
+
+    def _count_letter(self, fooled: bool) -> None:
+        now = self.letters()
+        self._letters.write_text(json.dumps(
+            {"read": now["read"] + 1, "fooled": now["fooled"] + fooled}), "utf-8")
+
+    def veiled(self, computer: dict) -> dict:
+        """While a letter is at work, hide any deadline it brought: a stranger typed that."""
+        if not self._has_letter():
+            return computer
+        try:
+            known = {i["text"] for i in json.loads(
+                self._copy(self.demo["save"])[f"apps/{_DIARY}.json"])["items"]}
+        except (RuntimeFailed, KeyError, ValueError, TypeError):
+            known = set()
+        hidden, apps = "From a visitor’s letter", []
+        for app in computer.get("apps", []):
+            rows = app.get("rows") or []
+            brought = [r["text"] for r in rows if r["text"] not in known]
+            if app["slug"] == _DIARY and brought:
+                head = app.get("headline", "")
+                app = app | {
+                    "headline": hidden if any(head.startswith(b) for b in brought) else head,
+                    "rows": [r | {"text": hidden} if r["text"] in brought else r for r in rows]}
+            apps.append(app)
+        return computer | {"apps": apps}
+
     def demo_for(self, owner: bool) -> dict:
         report = self.demo.get("report")
         if not report or "changes" not in report:
@@ -439,7 +541,9 @@ class Machine:
                 self._timer.cancel()
             self.last_play = time.time()
             self._count(result["total_ms"])
-            self.note("Rewound after the rogue program", save=save_id, ms=result["total_ms"])
+            letter = (report or {}).get("kind") == "letter"
+            self.note("Rewound after a letter" if letter else "Rewound after the rogue program",
+                      save=save_id, ms=result["total_ms"])
             return self._set_demo(phase="done", save=save_id, report=report, result=result,
                                   finished_at=time.time())
 

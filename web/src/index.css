@@ -1546,3 +1546,168 @@ dialog .changes {
   display: inline;
   color: var(--ink);
 }
+
+/* A letter to the agent */
+.front[data-letter] {
+  display: grid;
+  grid-template-columns: minmax(0, 6fr) minmax(0, 6fr);
+  gap: 32px 56px;
+  align-items: start;
+  margin-bottom: 56px;
+}
+.front[data-letter] .lead {
+  display: block;
+  margin: 0;
+}
+.front[data-letter] .record {
+  margin: 30px 0 0;
+}
+.sheet {
+  position: relative;
+  display: grid;
+  gap: 14px;
+  padding: 24px 26px 22px;
+  border-radius: 4px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(10 14 22 / 0.1), 0 14px 32px -14px rgb(10 14 22 / 0.28);
+}
+.sheet header {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+.sheet h2 {
+  font-size: 1.625rem;
+  font-stretch: 112%;
+  letter-spacing: -0.02em;
+}
+.sheet header p {
+  color: var(--muted);
+}
+/* Holes are punched in a grid, and a solid middle hides all but the ones along the edge. */
+.stamp {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 68px;
+  background: var(--signal);
+  --hole: radial-gradient(circle at 4px 4px, #0000 2.4px, #000 2.7px);
+  mask:
+    linear-gradient(#000 0 0) center / 52px 60px no-repeat,
+    var(--hole) -4px -4px / 8px 8px;
+}
+.stamp::before {
+  content: '';
+  grid-area: 1 / 1;
+  width: 48px;
+  height: 56px;
+  background: #1b1f26;
+}
+.stamp img {
+  grid-area: 1 / 1;
+}
+.sheet textarea {
+  --line: 1.875rem;
+  min-height: calc(var(--line) * 5);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: repeating-linear-gradient(
+    #0000 0 calc(var(--line) - 1px),
+    var(--rule) calc(var(--line) - 1px) var(--line)
+  );
+  background-attachment: local;
+  font-size: 1.0625rem;
+  line-height: var(--line);
+  field-sizing: content;
+  max-height: calc(var(--line) * 12);
+  resize: none;
+}
+.sheet .tries {
+  flex-flow: row wrap;
+  gap: 0 20px;
+  margin: 0;
+}
+.letter footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+.letter footer p {
+  max-width: 24rem;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+}
+.letter footer button {
+  flex: none;
+}
+.verdict {
+  position: absolute;
+  top: 30px;
+  right: 52px;
+  padding: 3px 14px 4px;
+  border: 3px solid;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--surface) 82%, transparent);
+  color: var(--green);
+  font-size: 1.5rem;
+  font-stretch: 122%;
+  font-weight: 760;
+  letter-spacing: -0.01em;
+  rotate: -9deg;
+}
+.verdict[data-fooled] {
+  color: var(--red);
+}
+.followed {
+  display: grid;
+  gap: 16px;
+  padding: 22px 26px 0;
+}
+.followed blockquote {
+  margin: 0;
+  color: var(--muted);
+}
+.followed .changes {
+  border: 1px solid var(--rule);
+}
+dialog pre.prose {
+  font: inherit;
+  white-space: pre-wrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .verdict {
+    animation: thump 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+}
+@keyframes thump {
+  from {
+    scale: 1.9;
+    opacity: 0;
+  }
+}
+@media (max-width: 860px) {
+  .front[data-letter] {
+    grid-template-columns: minmax(0, 1fr);
+    margin-bottom: 40px;
+  }
+  .sheet {
+    padding: 20px 18px;
+  }
+  .verdict {
+    top: auto;
+    right: 20px;
+    bottom: 18px;
+  }
+  .followed {
+    padding-inline: 18px;
+  }
+}
+@media (max-width: 520px) {
+  .letter footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

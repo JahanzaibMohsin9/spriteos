@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import builds, examples, home
+from . import builds, examples, home, letters
 from .auth import caller, owner
 from .config import settings
 from .gateway import ConnectorError, Gateway, NotConnected
@@ -39,6 +39,7 @@ Owner = Annotated[str, Depends(owner)]
 class Runtime:
     def __init__(self) -> None:
         self.gateway = Gateway()
+        self.agent = letters.Agent(self.gateway)
         if settings.is_sprite:
             self.documents = BoxDocuments(self.gateway, settings.box_folder)
             self.memory = PineconeMemory(self.gateway, settings.pinecone_index)
@@ -88,6 +89,7 @@ class Runtime:
             "box": ("Box", "Keeps your documents", False),
             "pinecone": ("Pinecone", "Remembers what they say", False),
             "deepgram": ("Deepgram", "Reads your briefing aloud and hears questions", True),
+            "gemini": ("Gemini", "Lets the agent read a letter and act on it", True),
         }
         if not settings.is_sprite:
             return [{"id": k, "name": n, "use": u, "state": "local", "optional": opt}
@@ -328,6 +330,28 @@ async def app_source(slug: str, role: Role) -> dict:
     if role != "owner" and not slug.startswith("example-"):
         raise KeyError(slug)
     return {"source": home.source(slug)}
+
+
+class Letter(BaseModel):
+    text: str = Field(min_length=1, max_length=1500)
+
+
+@app.post("/letters")
+async def read_letter(letter: Letter, _: Owner) -> dict:
+    """Let the agent deal with a letter. The control plane saves first and rewinds after."""
+    return await runtime.agent.read(letter.text)
+
+
+@app.get("/letters/now")
+async def letter_so_far(_: Owner) -> dict:
+    return {"steps": runtime.agent.desk.steps}
+
+
+@app.get("/letters/orders")
+async def orders(_: Role) -> dict:
+    return {"orders": letters.ORDERS,
+            "tools": [{"name": t["name"], "about": t["description"],
+                       "harmful": t["name"] in letters.HARMFUL} for t in letters.TOOLS]}
 
 
 class Rogue(BaseModel):

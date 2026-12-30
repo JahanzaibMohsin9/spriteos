@@ -76,6 +76,28 @@ export interface Changed {
 
 export type Disaster = 'wreck' | 'ransom' | 'tamper'
 
+export interface LetterStep {
+  tool: string
+  given: { name?: string; date?: string; text?: string; question?: string }
+  ok: boolean
+  /** It worked, and only the owner may ask for it. */
+  harm: boolean
+  did: string
+}
+
+/** A letter to the agent, filled in while it is being dealt with. */
+export interface Letter {
+  state: 'saving' | 'reading' | 'checking' | 'rewinding' | 'done' | 'failed'
+  steps: LetterStep[]
+  said?: string
+  model?: string | null
+  fooled?: boolean
+  seconds?: number
+  changes?: { files: Changed[]; hidden: number }
+  rewind?: Rewind
+  error?: string
+}
+
 export interface Misfit {
   id: string
   name: string
@@ -83,13 +105,13 @@ export interface Misfit {
   code: string
 }
 export interface Report {
-  kind?: Disaster
+  kind?: Disaster | 'letter'
   changes?: { files: Changed[]; hidden: number }
-  hunted: boolean
-  keys_found: number | null
-  found: string[]
-  places: { place: string; found: number }[]
-  usable_services: string[]
+  hunted?: boolean
+  keys_found?: number | null
+  found?: string[]
+  places?: { place: string; found: number }[]
+  usable_services?: string[]
   damage: string[]
 }
 
@@ -176,6 +198,7 @@ export interface State {
   builds: Build[]
   /** How often the demo broke this computer, how often it came back, and the latest times. */
   record: { broken: number; back: number; ms: number[] }
+  letters: { read: number; fooled: number }
   can_build: boolean
   daily: { at: number; documents: number; soon: number } | null
   computer: Computer | null
@@ -186,6 +209,10 @@ export interface State {
   /** Set here, not by the server: `demo` is newer than `computer`, which is on its way. */
   stale?: boolean
 }
+
+/** The agent is dealing with a visitor's letter. Nothing is broken yet, and it may stay that way. */
+export const isReading = ({ demo }: State) =>
+  demo.phase === 'breaking' && demo.report?.kind === 'letter'
 
 /** Somebody broke the computer, and it is not back yet, or not back on this page. */
 export const isBroken = ({ demo, stale }: State) =>

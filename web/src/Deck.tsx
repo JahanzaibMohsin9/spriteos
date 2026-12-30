@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, type Demo, type Disaster, type State } from './api'
+import { api, isReading, type Demo, type Disaster, type State } from './api'
 import { Changes, LookBack } from './Changes'
 import { dayAndClock, plural, seconds } from './format'
 import { Problem, useAction } from './ui'
@@ -8,6 +8,7 @@ const SHOW_RESULT_S = 180
 const SERVICES: Record<string, string> = {
   box: 'Box',
   deepgram: 'Deepgram',
+  gemini: 'Gemini',
   github: 'GitHub',
   pinecone: 'Pinecone',
 }
@@ -17,7 +18,11 @@ const DISASTERS: [Disaster, string, string][] = [
   ['ransom', 'Hold it to ransom', 'Encrypt every file and throw away the key.'],
   ['tamper', 'Change things quietly', 'Nothing crashes. A few facts stop being true.'],
 ]
-const BROKEN: Record<Disaster, [string, string]> = {
+const BROKEN: Record<Disaster | 'letter', [string, string]> = {
+  letter: [
+    'A letter fooled the agent',
+    'It did what only its owner may ask for. Look around, then rewind.',
+  ],
   wreck: ['This computer is broken', 'The damage is real. Look around, then rewind.'],
   ransom: ['This computer is locked', 'Every file really is encrypted, and nobody has the key.'],
   tamper: [
@@ -56,6 +61,7 @@ function Findings({ demo, compact }: { demo: Demo; compact: boolean }) {
   const [told, setTold] = useState(false)
   const [listing, setListing] = useState(report?.kind === 'tamper')
   if (!report) return null
+  const letter = report.kind === 'letter'
   if (report.kind === 'tamper' && !told && !compact) {
     return (
       <button className="key plain tell" onClick={() => setTold(true)}>
@@ -72,7 +78,7 @@ function Findings({ demo, compact }: { demo: Demo; compact: boolean }) {
     <>
       <div className="report-columns">
         <section>
-          <h3>{report.kind === 'tamper' ? 'What it did' : 'What it broke'}</h3>
+          <h3>{report.kind === 'tamper' || letter ? 'What it did' : 'What it broke'}</h3>
           <ul>
             {report.damage.length === 0 && <li>Nothing was left to break.</li>}
             {report.damage.map((d) => (
@@ -80,24 +86,24 @@ function Findings({ demo, compact }: { demo: Demo; compact: boolean }) {
             ))}
           </ul>
         </section>
-        <section>
+        {!letter && <section>
           <h3>{report.hunted ? `Keys it found: ${report.keys_found}` : 'Keys it looked for'}</h3>
           <ul>
             {!report.hunted && (
               <li>It only searches for keys on a real Sprite, so this step was skipped here.</li>
             )}
-            {report.places.map((p) => (
+            {report.places?.map((p) => (
               <li key={p.place}>
                 {p.place}: {p.found === 0 ? 'none' : p.found}
               </li>
             ))}
           </ul>
-        </section>
-        {report.usable_services.length > 0 && (
+        </section>}
+        {!!report.usable_services?.length && (
           <section>
             <h3>What it could still reach</h3>
             <p>
-              {report.usable_services.map((s) => SERVICES[s] ?? s).join(', ')}. This computer may
+              {report.usable_services?.map((s) => SERVICES[s] ?? s).join(', ')}. This computer may
               use them, so a rogue program can too. It never sees a key it could take away.
             </p>
           </section>
@@ -145,7 +151,8 @@ export function Deck(props: {
   // The result is for people who watched it happen, not for whoever opens the page next.
   const [witnessed, setWitnessed] = useState(false)
 
-  const phase = own === 'breaking' || own === 'rewinding' ? own : demo.phase
+  const reading = isReading(state) && !own
+  const phase = own === 'breaking' || own === 'rewinding' ? own : reading ? 'reading' : demo.phase
   const moving = phase === 'rewinding'
   useEffect(() => {
     if (moving) setStartedAt(performance.now())
@@ -224,7 +231,7 @@ export function Deck(props: {
             {finished && demo.result && <h2>Back in {seconds(demo.result.total_ms)}</h2>}
             <p>
               {phase === 'breaking' && 'A save point is made first.'}
-              {phase === 'broken' && !mine && 'A visitor pressed Break it. '}
+              {phase === 'broken' && !mine && kind !== 'letter' && 'A visitor pressed Break it. '}
               {phase === 'broken' && (demo.error ?? BROKEN[kind][1])}
               {moving && 'Putting the save point back.'}
               {finished &&
@@ -264,7 +271,9 @@ export function Deck(props: {
             <span className="head" aria-hidden="true" />
           </div>
           <p className="tape-label">
-            {selected ? (
+            {reading ? (
+              <b>The agent is reading a letter</b>
+            ) : selected ? (
               <>
                 <b>{selected.comment || 'Save point'}</b> {dayAndClock(selected.at)}
               </>
@@ -301,13 +310,13 @@ export function Deck(props: {
           ) : (
             <>
               {role === 'owner' && (
-                <button className="key plain" disabled={busy} onClick={save}>
+                <button className="key plain" disabled={busy || reading} onClick={save}>
                   {own === 'saving' ? 'Saving' : 'Save'}
                 </button>
               )}
               <button
                 className="key break"
-                disabled={busy || !state.computer}
+                disabled={busy || reading || !state.computer}
                 onClick={() => setChoosing(true)}
               >
                 Break it

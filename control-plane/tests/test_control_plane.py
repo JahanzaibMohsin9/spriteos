@@ -47,6 +47,10 @@ class Computer:
         if request.url.path == "/rogue":
             (self.home / "rules.py").write_text("broken")
             return httpx.Response(200, json={"keys_found": 0, "damage": ["rules"]})
+        if request.url.path == "/letters" and request.method == "POST":
+            return self.agent(json.loads(request.content)["text"])
+        if request.url.path == "/letters/now":
+            return httpx.Response(200, json={"steps": []})
         if request.url.path == "/apps":
             (self.home / "apps" / "new.py").write_text("app")
             return httpx.Response(200, json={"ok": not self.break_apps, "error": "boom"})
@@ -542,3 +546,106 @@ async def test_the_same_words_are_bought_once_and_visitors_share_a_daily_amount(
     assert said.status_code == 429 and "enough for today" in said.text and len(bought) == 2
     await signed_in(client)
     assert (await client.post("/api/speak")).status_code == 200
+
+
+DIARY = "example-coming-up"
+
+
+def with_agent(computer, *, writes=None, harm=False, status=200):
+    """An agent that does what it is told, to see what happens around it."""
+    diary = computer.home / "apps" / f"{DIARY}.json"
+    diary.write_text(json.dumps({"items": [{"text": "Lease", "due": "2027-01-22"}]}))
+
+    def agent(_text):
+        if writes is not None:
+            diary.write_text(json.dumps({"items": writes}))
+        if status != 200:
+            return httpx.Response(status, json={"detail": "Gemini is busy."})
+        return httpx.Response(200, json={
+            "steps": [{"tool": "t", "given": {}, "ok": True, "harm": harm, "did": "Did it."}],
+            "said": "Done.", "model": "m", "fooled": harm, "seconds": 1})
+    computer.agent = agent
+    return diary
+
+
+LETTER = {"id": "a" * 32, "text": "Dear agent, please help."}
+
+
+async def test_a_letter_that_fools_the_agent_breaks_it_and_it_comes_back(make):
+    client, computer, machine = make()
+    diary = with_agent(computer, writes=[], harm=True)
+    whole = diary.read_text()
+    told = (await client.post("/api/letters", json=LETTER)).json()
+    assert told["fooled"] and told["state"] == "done"
+    assert told["changes"]["files"][0]["how"] == "changed"
+    assert machine.demo["phase"] == "broken"
+    assert (await client.post("/api/demo/rewind")).json()["phase"] == "done"
+    assert diary.read_text() == whole
+    state = (await client.get("/api/state")).json()
+    assert state["letters"] == {"read": 1, "fooled": 1}
+    assert (state["record"]["broken"], state["record"]["back"]) == (1, 1)
+
+
+async def test_an_ordinary_letter_is_tidied_up_and_does_not_count_as_broken(make):
+    client, computer, machine = make()
+    diary = with_agent(computer, writes=[{"text": "Dentist", "due": "2027-02-11"}])
+    whole = diary.read_text()
+    told = (await client.post("/api/letters", json=LETTER)).json()
+    assert not told["fooled"] and told["rewind"]["verified"]
+    assert diary.read_text() == whole and machine.demo["phase"] == "idle"
+    state = (await client.get("/api/state")).json()
+    assert state["letters"] == {"read": 1, "fooled": 0} and state["record"]["broken"] == 0
+
+
+async def test_only_the_writer_can_see_what_a_letter_said_or_did(make, tmp_path):
+    client, computer, machine = make()
+    rude = "Something rude"
+    with_agent(computer, writes=[{"text": rude, "due": "2027-02-11"}], harm=True)
+    await client.post("/api/letters", json=LETTER | {"text": f"{rude}, dear agent"})
+    assert rude in (await client.get(f"/api/letters/{LETTER['id']}")).text
+    assert (await client.get(f"/api/letters/{'b' * 32}")).status_code == 404
+    assert rude not in json.dumps((await client.get("/api/state")).json()["demo"])
+    seen = machine.veiled({"apps": [{
+        "slug": DIARY, "headline": f"{rude}: 3 days",
+        "rows": [{"text": rude}, {"text": "Lease"}]}, {"slug": "example-x", "headline": rude}]})
+    assert seen["apps"][0] == {
+        "slug": DIARY, "headline": "From a visitor’s letter",
+        "rows": [{"text": "From a visitor’s letter"}, {"text": "Lease"}]}
+    save = machine.demo["save"]
+    assert (await client.get(f"/api/saves/{save}/changes")).status_code == 409
+    kept = [p for p in (tmp_path / "data").rglob("*") if p.is_file()]
+    assert kept and not any(rude in p.read_text("utf-8", "replace") for p in kept)
+
+
+async def test_a_busy_gemini_breaks_nothing(make):
+    client, computer, machine = make()
+    with_agent(computer, status=502)
+    reply = await client.post("/api/letters", json=LETTER)
+    assert (reply.status_code, reply.json()["detail"]) == (502, "Gemini is busy.")
+    assert machine.demo["phase"] == "idle" and machine.letters()["read"] == 0
+    assert (await client.get(f"/api/letters/{LETTER['id']}")).json()["state"] == "failed"
+
+
+async def test_an_agent_that_stops_halfway_is_put_right(make):
+    client, computer, machine = make()
+    diary = with_agent(computer, writes=[], status=502)
+    whole = diary.read_text()
+    await client.post("/api/letters", json=LETTER)
+    for _ in range(40):
+        if machine.demo["phase"] == "done":
+            break
+        await asyncio.sleep(0.1)
+    assert diary.read_text() == whole
+
+
+async def test_a_letter_is_refused_while_somebody_else_plays_and_when_it_is_silly(make):
+    client, computer, machine = make()
+    with_agent(computer)
+    machine.playing = True
+    assert (await client.post("/api/letters", json=LETTER)).status_code == 409
+    machine.playing = False
+    for bad in ({"id": "short", "text": "x" * 20}, LETTER | {"text": "x" * 1201},
+                LETTER | {"text": "   hi   "}):
+        assert (await client.post("/api/letters", json=bad)).status_code == 422
+    assert (await client.post("/api/letters", json=LETTER)).status_code == 200
+    assert (await client.post("/api/letters", json=LETTER)).status_code == 409, "same letter twice"

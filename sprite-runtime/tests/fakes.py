@@ -16,6 +16,7 @@ class Cloud:
         self.files = {"900": {"name": "taxes.txt", "parent": "0", "data": b"private root file"}}
         self.index_name, self.index_ready, self.vectors = None, 0, {}
         self.fail, self.hiccups = {}, {}
+        self.thoughts, self.asked, self.used_up = [], [], set()  # what Gemini answers, in order
 
     def transport(self):
         return httpx.MockTransport(self.handle)
@@ -68,6 +69,25 @@ class Cloud:
         return {"type": "file", "id": ident, "name": file["name"],
                 "sha1": hashlib.sha1(file["data"]).hexdigest(),
                 "modified_at": f"2026-12-29T00:00:{int(ident) % 60:02}Z"}
+
+    def gemini(self, request, path):
+        model = re.fullmatch(r"/v1beta/models/([\w.-]+):generateContent", path)[1]
+        body = json.loads(request.content)
+        assert set(body) <= {"systemInstruction", "contents", "tools", "generationConfig"}
+        # A tool's result must follow the call it answers, one for one.
+        for before, after in zip(body["contents"], body["contents"][1:]):
+            called = [p["functionCall"]["name"] for p in before["parts"] if "functionCall" in p]
+            answered = [p["functionResponse"]["name"] for p in after["parts"]
+                        if "functionResponse" in p]
+            assert called == answered
+        self.asked.append((model, body))
+        if model in self.used_up:
+            return httpx.Response(429, json={"error": {"status": "RESOURCE_EXHAUSTED"}})
+        parts = [{"text": t} if isinstance(t, str) else {
+            "functionCall": {"name": t[0], "args": t[1]}, "thoughtSignature": "c2ln"}
+            for t in self.thoughts.pop(0)]
+        return httpx.Response(200, json={"candidates": [
+            {"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}]})
 
     def pinecone(self, request, path):
         assert request.headers["x-pinecone-api-version"] == "2025-10"

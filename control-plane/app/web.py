@@ -46,6 +46,7 @@ def create_app(settings: Settings | None = None,
     sign_ins, questions = Limiter(8, 300), Limiter(12, 60)
     all_questions, demos = Limiter(40, 60), Limiter(settings.demo_per_day, 86_400)
     plays = Limiter(PLAYS_PER_HOUR, 3600)
+    letters: dict[str, dict] = {}  # the latest ones, for whoever wrote them; never on disk
     voices, voice = Limiter(VOICES_PER_DAY, 86_400), Voice(settings.data / "voice")
     ticks, all_ticks, looks = Limiter(20, 60), Limiter(60, 60), Limiter(30, 60)
 
@@ -159,13 +160,14 @@ def create_app(settings: Settings | None = None,
         saves, computer, problem = [], None, None
         try:
             saves = await machine.shown_saves()
-            computer = await machine.look(who)
+            computer = machine.veiled(await machine.look(who))
             computer["calls"] = machine.calls(computer.get("calls", []), who == "owner")
         except (RuntimeFailed, SaveError) as exc:
             problem = str(exc)
         # Nothing is awaited from here on, so this is what goes with that look at the computer.
         return {"role": who, "sign_in": sessions.enabled, "demo": machine.demo_for(who == "owner"),
-                "now": time.time(), "record": machine.record(), "activity": machine.activity(),
+                "now": time.time(), "record": machine.record(), "letters": machine.letters(),
+                "activity": machine.activity(),
                 "builds": builder.seen_by(who == "owner"), "can_build": can_build,
                 "daily": daily.seen_by(who), "computer": computer, "saves": saves,
                 "problem": problem, "restoring": machine.restoring}
@@ -266,6 +268,41 @@ def create_app(settings: Settings | None = None,
     async def let_loose(misfit: str, request: Request, who: Who) -> dict:
         with one_play(request, who):
             return await builder.let_loose(misfit, on_sprite)
+
+    class Letter(BaseModel):
+        # Made up by the page. Whoever knows it can follow this letter, so it has to be long.
+        id: str = Field(pattern=r"^[0-9a-f]{32}$")
+        text: Annotated[str, StringConstraints(
+            strip_whitespace=True, min_length=10, max_length=1200)]
+
+    @app.post("/api/letters")
+    async def read_letter(body: Letter, request: Request, who: Who) -> dict:
+        """The agent deals with a letter a visitor wrote. It may be fooled, so a rewind follows."""
+        if body.id in letters:
+            raise HTTPException(409, "That letter was handed in already.")
+        with one_play(request, who):
+            letters[body.id] = told = {"state": "saving", "steps": []}
+            while len(letters) > 50:
+                letters.pop(next(iter(letters)))
+            try:
+                await machine.read_letter(body.text, told)
+            except (RuntimeFailed, SaveError) as exc:
+                told |= {"state": "failed", "error": str(exc)}
+                raise
+            except Exception:
+                told |= {"state": "failed", "error": "Something went wrong. Try again."}
+                raise
+        return told
+
+    @app.get("/api/letters/orders")
+    async def orders(who: Who) -> dict:
+        return await machine.ask("GET", "/letters/orders", role=who)
+
+    @app.get("/api/letters/{letter_id}")
+    async def follow_letter(letter_id: str) -> dict:
+        if letter_id not in letters:
+            raise HTTPException(404, "There is no such letter.")
+        return letters[letter_id]
 
     @app.post("/api/demo/break")
     async def break_it(request: Request, who: Who, body: Disaster | None = None) -> dict:
