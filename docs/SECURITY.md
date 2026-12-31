@@ -2,7 +2,7 @@
 
 ## What the personal Sprite holds
 
-No keys. Box and Pinecone are reached through the Sprites gateway, which adds the credential after the request has left the machine. The runtime sends no `Authorization` header, and the tests fail if it ever does.
+No keys. Box, Pinecone, Gemini and Deepgram are reached through the Sprites gateway, which adds the credential after the request has left the machine. The runtime sends no `Authorization` header, and the tests fail if it ever does.
 
 The Fly token, the key that signs requests, and the owner's sign-in live on the control plane, which is a different machine.
 
@@ -58,6 +58,6 @@ A save point holds the whole Sprite, but nothing can look inside one without res
 
 - **An app can read the runtime's own code** and the Python that runs it. Both are public, and there is no key among them.
 - **What you ask for goes to Claude**, along with the document you chose or the app you are changing. No other document is sent.
-- **The rogue program can use the connectors.** It is not locked in, because its job is to show the worst case. It never sees a key it could take away, but while it runs it can ask Box and Pinecone for anything the connector allows, including the owner's documents. That goes for every connector this Sprite may use, also ones SpriteOS has no use for, and its report lists them all. The demo page says this too. So give the Sprite only Box and Pinecone, and a Box account that holds only what you are willing to risk.
+- **The rogue program can use the connectors.** It is not locked in, because its job is to show the worst case. It never sees a key it could take away, but while it runs it can ask Box, Pinecone, Gemini and Deepgram for anything their connectors allow, including the owner's documents, and use up the credit on those accounts. That goes for every connector this Sprite may use, also ones SpriteOS has no use for, and its report lists them all. The demo page says this too. So give the Sprite only the connectors SpriteOS uses (Box and Pinecone, plus Gemini and Deepgram if you want letters and voice), and a Box account that holds only what you are willing to risk.
 - **A captured request can be repeated for a short time**, until its signature goes stale. It travels over HTTPS.
 - **Rewinding does not undo changes in Box or Pinecone.** That is what keeps documents safe from a rewind, and it also means a bad change there stays.
