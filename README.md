@@ -73,11 +73,11 @@ Three of the example apps were written this way. Their code and the record of th
 | `control-plane/` | A second Sprite | The website's only door. Holds the Fly token, both sign-ins, save points, rewinds and the app builder |
 | `web/` | Built into the control plane | The interface (React) |
 
-**Box** keeps the documents in a `SpriteOS` folder. **Pinecone** embeds them, searches by meaning, and remembers what failed builds taught. Both go through Sprites connectors, so the personal Sprite holds no key for either. Documents live outside the Sprite, so a rewind never loses one.
+**Box** keeps the documents in a `SpriteOS` folder. **Pinecone** embeds them, searches by meaning, and remembers what failed builds taught. **Gemini** reads the letters visitors write. **Deepgram** reads deadlines aloud and turns speech into a search. All four go through Sprites connectors, so the personal Sprite holds no key for any of them. Documents live outside the Sprite, so a rewind never loses one.
 
 **Apps are real programs.** Each is one Python file with its data beside it, written by Claude or made from a template. You can read an app's code in the page. On the Sprite each app runs locked in a room of its own: no network, no view of other programs or of what other apps keep, and a disk it can only read.
 
-The **Connections** page lists requests that were really sent to Box and Pinecone, with the status that came back. If a service is not connected, the page says so. There is no sample data standing in for a missing service.
+The **Connections** page lists requests that were really sent to Box, Pinecone, Gemini and Deepgram, with the status that came back. If a service is not connected, the page says so. There is no sample data standing in for a missing service.
 
 ## Run it on your computer
 
